@@ -46,9 +46,9 @@ describe('three entry point', () => {
     it('is listed in package.json exports', () => {
         expect(pkg.exports['./three'].import).toBe('./dist/three/index.js');
         expect(pkg.exports['./three'].types).toBe('./dist/three/index.d.ts');
-        expect(pkg.peerDependencies.three).toBe('^0.186.1');
+        expect(pkg.peerDependencies.three).toBe('>=0.186.1 <0.188');
         expect(pkg.peerDependenciesMeta.three.optional).toBe(true);
-        expect(pkg.devDependencies.three).toBe('0.186.1');
-        expect(pkg.devDependencies['@types/three']).toBe('0.186.0');
+        expect(pkg.devDependencies.three).toBe('0.187.0');
+        expect(pkg.devDependencies['@types/three']).toBe('0.187.0');
     });
 });
