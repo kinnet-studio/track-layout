@@ -21,13 +21,13 @@ bun add @kinnet-studio/track-layout @ue-too/board @ue-too/curve @ue-too/math
 ```
 
 For the 3D view in `@kinnet-studio/track-layout/three`, also add the
-optional peer `three` (`^0.186.1`). TypeScript users also add
-`@types/three@0.186.0`, because the published type declarations import
-three's types:
+optional peer `three`, 0.186.1 or any 0.187 (`>=0.186.1 <0.188`).
+TypeScript users also add the matching `@types/three`, because the published
+type declarations import three's types:
 
 ```bash
-bun add three@^0.186.1
-bun add -d @types/three@0.186.0 # TypeScript only
+bun add three@^0.187.0
+bun add -d @types/three@0.187.0 # TypeScript only
 ```
 
 ## Example
@@ -397,7 +397,7 @@ new TrackAlignedPlatformRenderSystem(
 ## Drawing a layout in 3D with three.js
 
 `@kinnet-studio/track-layout/three` draws the track graph with three.js. It
-needs the optional peer `three`, `^0.186.1`, and imports nothing from Pixi.
+needs the optional peer `three`, `>=0.186.1 <0.188`, and imports nothing from Pixi.
 
 - **`TrackScene`.** `new TrackScene(graph)` builds a three.js `Scene` that
   draws the laid track from one batched mesh per part (ballast, slab,
