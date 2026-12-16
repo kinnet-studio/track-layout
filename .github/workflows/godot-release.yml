@@ -1,149 +1,149 @@
 name: Godot addon release
 on:
-  pull_request:
-    paths:
-      - 'rust/core/**'
-      - 'rust/godot/**'
-      - 'rust/release/**'
-      - 'rust/godot-demo/smoke.gd'
-      - 'rust/godot-demo/project.godot'
-      - 'rust/Cargo.toml'
-      - '.github/workflows/godot-release.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'rust/godot/Cargo.toml'
-      - '.github/workflows/godot-release.yml'
-  workflow_dispatch:
+    pull_request:
+        paths:
+            - 'rust/core/**'
+            - 'rust/godot/**'
+            - 'rust/release/**'
+            - 'rust/godot-demo/smoke.gd'
+            - 'rust/godot-demo/project.godot'
+            - 'rust/Cargo.toml'
+            - '.github/workflows/godot-release.yml'
+    push:
+        branches: [main]
+        paths:
+            - 'rust/godot/Cargo.toml'
+            - '.github/workflows/godot-release.yml'
+    workflow_dispatch:
 
 permissions:
-  contents: read
+    contents: read
 
 concurrency:
-  group: godot-addon-${{ github.ref }}
-  cancel-in-progress: false
+    group: godot-addon-${{ github.ref }}
+    cancel-in-progress: false
 
 jobs:
-  native:
-    name: Build and test (${{ matrix.platform }})
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: linux-x86_64
-            runner: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-          - platform: windows-x86_64
-            runner: windows-2022
-            target: x86_64-pc-windows-msvc
-          - platform: macos-arm64
-            runner: macos-15
-            target: aarch64-apple-darwin
-          - platform: macos-x86_64
-            runner: macos-15-intel
-            target: x86_64-apple-darwin
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: '1.3.13'
-      - name: Generate the existing parity fixtures
-        shell: bash
-        run: |
-          bun install --frozen-lockfile
-          bun rust/tests/generate.ts
-      - name: Test core and compile native library
-        shell: bash
-        env:
-          CARGO_BUILD_JOBS: '2'
-          # Use a portable macOS deployment floor rather than the host OS.
-          MACOSX_DEPLOYMENT_TARGET: '11.0'
-        run: |
-          rustup toolchain install stable --profile minimal --target "${{ matrix.target }}"
-          cargo +stable test --manifest-path rust/Cargo.toml -p track-layout-core
-          cargo +stable build --release --manifest-path rust/Cargo.toml -p track-layout-godot --target "${{ matrix.target }}"
-      - name: Load compiled library in Godot 4.3 and test against reference fixtures
-        shell: bash
-        run: python rust/release/package_release.py test "${{ matrix.platform }}" "$RUNNER_TEMP/godot-release-stage"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: native-${{ matrix.platform }}
-          path: ${{ runner.temp }}/godot-release-stage/addons/track-layout/bin/*
-          if-no-files-found: error
+    native:
+        name: Build and test (${{ matrix.platform }})
+        runs-on: ${{ matrix.runner }}
+        timeout-minutes: 30
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - platform: linux-x86_64
+                      runner: ubuntu-22.04
+                      target: x86_64-unknown-linux-gnu
+                    - platform: windows-x86_64
+                      runner: windows-2022
+                      target: x86_64-pc-windows-msvc
+                    - platform: macos-arm64
+                      runner: macos-15
+                      target: aarch64-apple-darwin
+                    - platform: macos-x86_64
+                      runner: macos-15-intel
+                      target: x86_64-apple-darwin
+        steps:
+            - uses: actions/checkout@v4
+              with:
+                  persist-credentials: false
+            - uses: actions/setup-python@v5
+              with:
+                  python-version: '3.12'
+            - uses: oven-sh/setup-bun@v2
+              with:
+                  bun-version: '1.3.13'
+            - name: Generate the existing parity fixtures
+              shell: bash
+              run: |
+                  bun install --frozen-lockfile
+                  bun rust/tests/generate.ts
+            - name: Test core and compile native library
+              shell: bash
+              env:
+                  CARGO_BUILD_JOBS: '2'
+                  # Use a portable macOS deployment floor rather than the host OS.
+                  MACOSX_DEPLOYMENT_TARGET: '11.0'
+              run: |
+                  rustup toolchain install stable --profile minimal --target "${{ matrix.target }}"
+                  cargo +stable test --manifest-path rust/Cargo.toml -p track-layout-core
+                  cargo +stable build --release --manifest-path rust/Cargo.toml -p track-layout-godot --target "${{ matrix.target }}"
+            - name: Load compiled library in Godot 4.3 and test against reference fixtures
+              shell: bash
+              run: python rust/release/package_release.py test "${{ matrix.platform }}" "$RUNNER_TEMP/godot-release-stage"
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: native-${{ matrix.platform }}
+                  path: ${{ runner.temp }}/godot-release-stage/addons/track-layout/bin/*
+                  if-no-files-found: error
 
-  package:
-    runs-on: ubuntu-24.04
-    needs: native
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: native-*
-          path: release-parts
-      - name: Test package assembly
-        run: python -m unittest discover -s rust/release -p 'test_*.py' -v
-      - name: Assemble addon from all four tested binaries
-        run: python rust/release/package_release.py package release-parts dist-godot "$GITHUB_SHA"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: godot-addon-package
-          path: dist-godot/
-          if-no-files-found: error
+    package:
+        runs-on: ubuntu-24.04
+        needs: native
+        timeout-minutes: 10
+        steps:
+            - uses: actions/checkout@v4
+              with:
+                  persist-credentials: false
+            - uses: actions/setup-python@v5
+              with:
+                  python-version: '3.12'
+            - uses: actions/download-artifact@v4
+              with:
+                  pattern: native-*
+                  path: release-parts
+            - name: Test package assembly
+              run: python -m unittest discover -s rust/release -p 'test_*.py' -v
+            - name: Assemble addon from all four tested binaries
+              run: python rust/release/package_release.py package release-parts dist-godot "$GITHUB_SHA"
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: godot-addon-package
+                  path: dist-godot/
+                  if-no-files-found: error
 
-  publish:
-    # Never publish from a pull request or non-main manual dispatch.
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
-    needs: package
-    timeout-minutes: 5
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - uses: actions/download-artifact@v4
-        with:
-          name: godot-addon-package
-          path: dist-godot
-      - name: Publish a new version without overwriting previous releases
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          version="$(python rust/release/package_release.py version)"
-          tag="godot-v$version"
-          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,assets > existing-release.json 2>/dev/null; then
-            if ! jq -e --arg zip "track-layout-godot-v$version.zip" '(.isDraft == false) and ([.assets[].name] | index($zip) != null and index($zip + ".sha256") != null)' existing-release.json >/dev/null; then
-              echo "::error::Existing release is incomplete or still a draft; inspect it before retrying."
-              exit 1
-            fi
-            echo "Release $tag already exists. Published versions are immutable by policy; bump rust/godot/Cargo.toml to publish again."
-            exit 0
-          fi
-          # Refuse to attach a new binary to an unrelated pre-existing tag.
-          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
-            echo "::error::Tag $tag already exists without a release. Inspect it before retrying."
-            exit 1
-          fi
-          gh release create "$tag" dist-godot/track-layout-godot-v"$version".zip dist-godot/track-layout-godot-v"$version".zip.sha256 \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
-            --title "track-layout Godot addon v$version" \
-            --notes "Precompiled GDExtension for Godot 4.3+ (Linux x64, Windows x64, macOS ARM64 and Intel). Tested against Godot 4.3 using native parity fixtures. Source: $GITHUB_SHA. Verify the SHA-256 sidecar before installing. Extract addons/ into your Godot project."
+    publish:
+        # Never publish from a pull request or non-main manual dispatch.
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        runs-on: ubuntu-24.04
+        needs: package
+        timeout-minutes: 5
+        permissions:
+            contents: write
+        steps:
+            - uses: actions/checkout@v4
+              with:
+                  persist-credentials: false
+            - uses: actions/setup-python@v5
+              with:
+                  python-version: '3.12'
+            - uses: actions/download-artifact@v4
+              with:
+                  name: godot-addon-package
+                  path: dist-godot
+            - name: Publish a new version without overwriting previous releases
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              shell: bash
+              run: |
+                  set -euo pipefail
+                  version="$(python rust/release/package_release.py version)"
+                  tag="godot-v$version"
+                  if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,assets > existing-release.json 2>/dev/null; then
+                    if ! jq -e --arg zip "track-layout-godot-v$version.zip" '(.isDraft == false) and ([.assets[].name] | index($zip) != null and index($zip + ".sha256") != null)' existing-release.json >/dev/null; then
+                      echo "::error::Existing release is incomplete or still a draft; inspect it before retrying."
+                      exit 1
+                    fi
+                    echo "Release $tag already exists. Published versions are immutable by policy; bump rust/godot/Cargo.toml to publish again."
+                    exit 0
+                  fi
+                  # Refuse to attach a new binary to an unrelated pre-existing tag.
+                  if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
+                    echo "::error::Tag $tag already exists without a release. Inspect it before retrying."
+                    exit 1
+                  fi
+                  gh release create "$tag" dist-godot/track-layout-godot-v"$version".zip dist-godot/track-layout-godot-v"$version".zip.sha256 \
+                    --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
+                    --title "track-layout Godot addon v$version" \
+                    --notes "Precompiled GDExtension for Godot 4.3+ (Linux x64, Windows x64, macOS ARM64 and Intel). Tested against Godot 4.3 using native parity fixtures. Source: $GITHUB_SHA. Verify the SHA-256 sidecar before installing. Extract addons/ into your Godot project."
