@@ -23,6 +23,7 @@ type Native = {
         to: number
     ): Float64Array;
     sample_centerline(controls: Float64Array, spacing: number): Float64Array;
+    sample_turnout(spec: Float64Array): Float64Array;
 };
 const cases: Case[] = [
     {
@@ -274,6 +275,42 @@ export function verify(native: Native, fixtures: Fixture[]) {
     rejects(() => native.sample_centerline(Float64Array.of(4, 5, 4, 5), 2));
     rejects(() => native.sample_centerline(Float64Array.of(0, 0, 1, 1), 0));
     rejects(() => native.sample_centerline(Float64Array.of(0, 0, 1, 1), 1e-12));
+    for (const gauge of [1.067, 1.435]) {
+        const spec = (angle: number) =>
+            Float64Array.of(0, 0, 1, 0, 150, angle, gauge, 0.065, 0.25);
+        const a = native.sample_turnout(spec(12));
+        const b = native.sample_turnout(spec(-12));
+        const near = (x: number, y: number) => {
+            if (!Number.isFinite(x) || Math.abs(x - y) > 1e-7)
+                throw Error('turnout invariant: ' + x + ' != ' + y);
+        };
+        if (a[0] !== 1 || a.length !== 22 + a[1] * 10 || a.length !== b.length)
+            throw Error('turnout wire header');
+        near(a[2], 150 * Math.sin(Math.PI / 15));
+        near(a[7], (gauge + 0.065) / 2);
+        near(a[5], b[5]);
+        near(a[6], -b[6]);
+        near(a[6], a[7]);
+        near(a[a.length - 5], 150 * (1 - Math.cos(Math.PI / 15)));
+        for (let i = 22; i < a.length; i += 10) {
+            near(a[i + 4], b[i + 4]);
+            near(a[i + 5], -b[i + 5]);
+            near(Math.hypot(a[i + 8], a[i + 9]), 1);
+            if (i > 22 && (a[i] <= a[i - 10] || a[i + 1] <= a[i - 9]))
+                throw Error('turnout stations are not increasing');
+        }
+        comparisons += a.length + b.length;
+    }
+    rejects(() =>
+        native.sample_turnout(
+            Float64Array.of(0, 0, 1, 0, 30, 3, 1.435, 0.065, 0.25)
+        )
+    );
+    rejects(() =>
+        native.sample_turnout(
+            Float64Array.of(0, 0, 0, 0, 150, 12, 1.067, 0.065, 0.25)
+        )
+    );
     return { cases: fixtures.length, comparisons, maxError };
 }
 function measure(task: () => number) {

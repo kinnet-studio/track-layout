@@ -29,4 +29,8 @@ impl TrackLayoutRust {
     fn sample_centerline(&self, controls: PackedFloat64Array, spacing: f64) -> PackedFloat64Array {
         wire(track_layout_core::sample_centerline(controls.as_slice(),spacing))
     }
+    #[func]
+    fn sample_turnout(&self, spec: PackedFloat64Array) -> PackedFloat64Array {
+        wire(track_layout_core::sample_turnout(spec.as_slice()))
+    }
 }
