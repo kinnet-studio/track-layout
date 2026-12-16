@@ -1,0 +1,12 @@
+[package]
+name = "track-layout-godot"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+track-layout-core = { path = "../core" }
+godot = { version = "=0.4.5", features = ["api-4-3"] }

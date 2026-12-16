@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <title>Track layout WASM verification</title>
+    </head>
+    <body>
+        <pre id="result">Running...</pre>
+        <script type="module">
+            import init, * as native from './pkg-web/track_layout_wasm.js';
+            import { benchmark, verify } from './suite.mjs';
+
+            try {
+                await init();
+                const fixtures = await fetch('./fixtures.json').then(r =>
+                    r.json()
+                );
+                window.trackResult = {
+                    ...verify(native, fixtures),
+                    benchmark: benchmark(native),
+                };
+                document.querySelector('#result').textContent = JSON.stringify(
+                    window.trackResult,
+                    null,
+                    2
+                );
+            } catch (e) {
+                window.trackError = String(e.stack ?? e);
+                document.querySelector('#result').textContent =
+                    window.trackError;
+            }
+        </script>
+    </body>
+</html>
