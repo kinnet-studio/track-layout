@@ -276,7 +276,8 @@ export function verify(native: Native, fixtures: Fixture[]) {
     rejects(() => native.sample_centerline(Float64Array.of(0, 0, 1, 1), 0));
     rejects(() => native.sample_centerline(Float64Array.of(0, 0, 1, 1), 1e-12));
     for (const gauge of [1.067, 1.435]) {
-        const spec = (angle: number) => Float64Array.of(0, 0, 1, 0, 150, angle, gauge, 0.065, 0.25);
+        const spec = (angle: number) =>
+            Float64Array.of(0, 0, 1, 0, 150, angle, gauge, 0.065, 0.25);
         const a = native.sample_turnout(spec(12));
         const b = native.sample_turnout(spec(-12));
         const near = (x: number, y: number) => {
@@ -300,8 +301,16 @@ export function verify(native: Native, fixtures: Fixture[]) {
         }
         comparisons += a.length + b.length;
     }
-    rejects(() => native.sample_turnout(Float64Array.of(0, 0, 1, 0, 30, 3, 1.435, 0.065, 0.25)));
-    rejects(() => native.sample_turnout(Float64Array.of(0, 0, 0, 0, 150, 12, 1.067, 0.065, 0.25)));
+    rejects(() =>
+        native.sample_turnout(
+            Float64Array.of(0, 0, 1, 0, 30, 3, 1.435, 0.065, 0.25)
+        )
+    );
+    rejects(() =>
+        native.sample_turnout(
+            Float64Array.of(0, 0, 0, 0, 150, 12, 1.067, 0.065, 0.25)
+        )
+    );
     return { cases: fixtures.length, comparisons, maxError };
 }
 function measure(task: () => number) {

@@ -64,15 +64,15 @@ branch inner rail cannot cross and clear the straight outer rail before exit.
 
 The version-1 wire format has a 22-float header:
 
-| Indices | Meaning |
-| --- | --- |
-| 0–1 | Schema version (1), number of sample rows |
-| 2–3 | Straight and branch centerline lengths |
-| 4 | Visual blade heel station on straight route |
-| 5–6 | Approximate centerline intersection of crossing rails (frog x, y) |
-| 7–9 | Half rail-center separation, divergence sign, visual blade throw |
-| 10–13 | Straight line control points |
-| 14–21 | Diverging cubic control points |
+| Indices | Meaning                                                           |
+| ------- | ----------------------------------------------------------------- |
+| 0–1     | Schema version (1), number of sample rows                         |
+| 2–3     | Straight and branch centerline lengths                            |
+| 4       | Visual blade heel station on straight route                       |
+| 5–6     | Approximate centerline intersection of crossing rails (frog x, y) |
+| 7–9     | Half rail-center separation, divergence sign, visual blade throw  |
+| 10–13   | Straight line control points                                      |
+| 14–21   | Diverging cubic control points                                    |
 
 Each subsequent row contains ten floats:
 `[straight_station, branch_station, straight_x, straight_y, branch_x, branch_y, straight_nx, straight_ny, branch_nx, branch_ny]`.
