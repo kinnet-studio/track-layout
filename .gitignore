@@ -3,3 +3,16 @@ dist/
 .pack/
 *.tsbuildinfo
 .DS_Store
+
+# Rust geometry proof of concept
+rust/target/
+rust/Cargo.lock
+rust/wasm/pkg/
+rust/wasm/pkg-web/
+rust/browser-dist/
+rust/bench-tools/
+rust/bench-results/
+rust/godot-demo/.godot/
+rust/godot-demo/addons/track-layout/bin/
+rust/godot-demo/fixtures.json
+rust/godot-demo/godot-report.json

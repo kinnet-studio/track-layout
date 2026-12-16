@@ -6,3 +6,14 @@ package.json
 docs
 test/fixtures
 .superpowers
+
+rust/target
+rust/wasm/pkg
+rust/wasm/pkg-web
+rust/browser-dist
+rust/bench-tools
+rust/bench-results
+rust/godot-demo/.godot
+rust/godot-demo/addons/track-layout/bin
+rust/godot-demo/fixtures.json
+rust/godot-demo/godot-report.json

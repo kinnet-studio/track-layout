@@ -514,3 +514,10 @@ Releases are published from GitHub Actions: run the **Release** workflow on `mai
 - A release commits `chore(release): track-layout x.y.z`, tags `vx.y.z`, publishes to npm with provenance, opens a GitHub release, and, from `main`, creates a `version/x.y.z` branch.
 
 npm trusts the workflow through trusted publishing, so no npm token is stored.
+
+## Experimental Rust geometry
+
+An isolated [Rust geometry POC](rust/README.md) provides Bézier queries,
+adaptive 3D-renderer sampling, and uniform horizontal centerline samples through
+WebAssembly and a native Godot GDExtension. The existing TypeScript package,
+renderers, and deployment are unchanged.

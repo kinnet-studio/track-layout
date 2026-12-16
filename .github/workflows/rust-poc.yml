@@ -1,0 +1,116 @@
+name: Track Layout Rust POC
+
+on:
+    pull_request:
+        paths:
+            - 'rust/**'
+            - 'src/**'
+            - 'package.json'
+            - 'bun.lock'
+            - '.github/workflows/rust-poc.yml'
+    push:
+        branches: [main]
+        paths:
+            - 'rust/**'
+            - 'src/**'
+            - 'package.json'
+            - 'bun.lock'
+            - '.github/workflows/rust-poc.yml'
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+jobs:
+    core-and-wasm:
+        runs-on: ubuntu-24.04
+        timeout-minutes: 20
+        steps:
+            - uses: actions/checkout@v4
+            - uses: oven-sh/setup-bun@v2
+              with:
+                  bun-version: '1.3.13'
+            - uses: actions/setup-node@v4
+              with:
+                  node-version: '22'
+            - run: bun install --frozen-lockfile
+            - name: Reference fixtures from current TypeScript
+              run: bun rust/tests/generate.ts
+            - name: Test Rust core
+              run: cargo +stable test --manifest-path rust/Cargo.toml -p track-layout-core
+            - name: Build WASM
+              run: |
+                  rustup target add --toolchain stable wasm32-unknown-unknown
+                  mkdir -p /tmp/track-wasm-pack
+                  if curl --fail --location --retry 1 --max-time 30 -o /tmp/track-wasm-pack.tar.gz https://github.com/rustwasm/wasm-pack/releases/download/v0.13.1/wasm-pack-v0.13.1-x86_64-unknown-linux-musl.tar.gz \
+                    && tar -xzf /tmp/track-wasm-pack.tar.gz -C /tmp/track-wasm-pack --strip-components=1 \
+                    && test -x /tmp/track-wasm-pack/wasm-pack; then
+                    install -m 755 /tmp/track-wasm-pack/wasm-pack "$HOME/.cargo/bin/wasm-pack"
+                  else
+                    cargo +stable install wasm-pack --version 0.13.1 --locked
+                  fi
+                  RUSTUP_TOOLCHAIN=stable wasm-pack build rust/wasm --target nodejs --release --no-opt --out-dir pkg
+            - name: Node parity and benchmark
+              run: |
+                  mkdir -p rust/browser-dist rust/bench-results
+                  bun build rust/tests/suite.ts --target browser --format esm --outfile rust/browser-dist/suite.mjs
+                  lscpu > rust/bench-results/web-cpu.txt
+                  node rust/tests/node-run.mjs
+            - name: Browser WASM build and install browser engines
+              run: |
+                  RUSTUP_TOOLCHAIN=stable wasm-pack build rust/wasm --target web --release --no-opt --out-dir pkg-web
+                  cp -r rust/wasm/pkg-web rust/browser-dist/
+                  cp rust/godot-demo/fixtures.json rust/browser-dist/
+                  cp rust/tests/index.html rust/browser-dist/
+                  mkdir -p rust/bench-tools
+                  npm install --prefix rust/bench-tools --no-save --no-package-lock playwright@1.56.1
+                  rust/bench-tools/node_modules/.bin/playwright install --with-deps chromium firefox
+            - name: Chromium and Firefox parity and benchmarks
+              run: node rust/tests/browser-run.mjs
+            - uses: actions/upload-artifact@v4
+              if: always()
+              with:
+                  name: track-layout-web-benchmark
+                  path: rust/bench-results/
+                  if-no-files-found: warn
+    godot:
+        runs-on: ubuntu-24.04
+        timeout-minutes: 20
+        steps:
+            - uses: actions/checkout@v4
+            - uses: oven-sh/setup-bun@v2
+              with:
+                  bun-version: '1.3.13'
+            - run: bun install --frozen-lockfile
+            - run: bun rust/tests/generate.ts
+            - name: Build native extension
+              run: |
+                  cargo +stable build --release --manifest-path rust/Cargo.toml -p track-layout-godot --jobs 2
+                  mkdir -p rust/godot-demo/addons/track-layout/bin
+                  cp rust/target/release/libtrack_layout_godot.so rust/godot-demo/addons/track-layout/bin/
+            - name: Install Godot 4.3
+              run: |
+                  curl --fail --location --retry 3 -o /tmp/godot.zip https://github.com/godotengine/godot-builds/releases/download/4.3-stable/Godot_v4.3-stable_linux.x86_64.zip
+                  unzip -q /tmp/godot.zip -d /tmp/godot
+                  chmod +x /tmp/godot/Godot_v4.3-stable_linux.x86_64
+            - name: Native parity and benchmark
+              run: |
+                  mkdir -p rust/godot-demo/.godot
+                  echo res://addons/track-layout/track-layout.gdextension > rust/godot-demo/.godot/extension_list.cfg
+                  set -o pipefail
+                  timeout 120s /tmp/godot/Godot_v4.3-stable_linux.x86_64 --headless --path rust/godot-demo --script res://smoke.gd 2>&1 | tee /tmp/track-native.log
+                  grep -F TRACK_RESULT /tmp/track-native.log
+                  ! grep -E 'SCRIPT ERROR|ERROR:' /tmp/track-native.log
+                  mkdir -p rust/bench-results
+                  cp rust/godot-demo/godot-report.json rust/bench-results/
+                  lscpu > rust/bench-results/godot-cpu.txt
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: track-layout-godot-linux-x86_64
+                  path: |
+                      rust/godot-demo/project.godot
+                      rust/godot-demo/smoke.gd
+                      rust/godot-demo/fixtures.json
+                      rust/godot-demo/addons/track-layout/
+                      rust/bench-results/
+                  if-no-files-found: error
