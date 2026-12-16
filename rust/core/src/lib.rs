@@ -1,5 +1,7 @@
 //! Independent planar Bézier geometry. No browser or Godot dependencies.
 mod quadrature;
+mod turnout;
+pub use turnout::sample_turnout;
 
 pub type Result<T> = std::result::Result<T, &'static str>;
 type Point = [f64; 2];

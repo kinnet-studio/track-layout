@@ -14,3 +14,9 @@ pub fn sample_segment(controls: &[f64], from: f64, to: f64) -> Result<Vec<f64>, 
 pub fn sample_centerline(controls: &[f64], spacing: f64) -> Result<Vec<f64>, JsValue> {
     wire(track_layout_core::sample_centerline(controls, spacing))
 }
+
+/// The same versioned turnout wire format used by the Godot addon.
+#[wasm_bindgen]
+pub fn sample_turnout(spec: &[f64]) -> Result<Vec<f64>, JsValue> {
+    wire(track_layout_core::sample_turnout(spec))
+}

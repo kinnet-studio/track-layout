@@ -53,6 +53,24 @@ func verify() -> void:
 				quit(1)
 				return
 			count += f.centerline.size()
+	# Exercise the actual native turnout method for both gauges and handedness.
+	for gauge: float in [1.067, 1.435]:
+		var a: PackedFloat64Array = ext.call("sample_turnout", PackedFloat64Array([0, 0, 1, 0, 150, 12, gauge, 0.065, 0.25]))
+		var b: PackedFloat64Array = ext.call("sample_turnout", PackedFloat64Array([0, 0, 1, 0, 150, -12, gauge, 0.065, 0.25]))
+		if a.size() < 42 or a[0] != 1 or a.size() != 22 + int(a[1]) * 10 or a.size() != b.size():
+			push_error("Turnout wire header invalid")
+			quit(1)
+			return
+		if absf(a[2] - 150 * sin(deg_to_rad(12.0))) > 1e-7 or absf(a[7] - (gauge + 0.065) / 2.0) > 1e-7 or absf(a[6] - a[7]) > 1e-7 or absf(a[5] - b[5]) > 1e-7 or absf(a[6] + b[6]) > 1e-7:
+			push_error("Turnout endpoint, gauge or mirrored frog invalid")
+			quit(1)
+			return
+		for i in range(22, a.size(), 10):
+			if not is_finite(a[i + 4]) or absf(a[i + 4] - b[i + 4]) > 1e-7 or absf(a[i + 5] + b[i + 5]) > 1e-7 or absf(Vector2(a[i + 8], a[i + 9]).length() - 1.0) > 1e-6:
+				push_error("Turnout mirrored samples or normal invalid")
+				quit(1)
+				return
+		count += a.size() + b.size()
 	# A native-call benchmark; not a TypeScript speedup claim.
 	var start := Time.get_ticks_usec()
 	var checksum := 0

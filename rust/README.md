@@ -7,7 +7,7 @@ to install or build the existing npm package.
 
 ## Workspace
 
-- `core`: dependency-free planar Bézier geometry.
+- `core`: dependency-free planar Bézier and turnout geometry.
 - `wasm`: thin wasm-bindgen adapter.
 - `godot`: thin GDExtension adapter, registered as `TrackLayoutRust`.
 - `tests`: reference fixtures generated from the existing `BCurve` and
@@ -44,7 +44,48 @@ with bisection, includes both endpoints, and uses an equal station interval
 a numerical approximation, not TS `advanceByDistance` or a new 3D grade model.
 Zero-length centerlines are rejected; output is limited to 100,000 points.
 This API works for one segment; concatenation across a track graph, vertical
-alignment, snapping, offsets, intersections and turnouts are not ported here.
+alignment, snapping and general intersection detection are not ported here.
+
+## Planar turnout API (v0.2.0)
+
+`sample_turnout(spec)` produces one common toe and two routes, a straight
+through route and a diverging circular-arc cubic approximation. The same
+function is exported to Godot and WASM. The input is nine floats:
+
+`[toe_x, toe_y, tangent_x, tangent_y, radius_m, signed_angle_deg, gauge_m, railhead_width_m, spacing_m]`
+
+Distances are in metres, gauge is the distance between inner rail faces, and
+a positive angle diverges toward the left normal (−dy, dx) in the geometry
+plane. The tangent need not have unit length. For example,
+`[0,0,1,0,150,12,1.067,0.065,0.25]` creates a 1067 mm gauge turnout.
+Supported bounds: radius 30–2000 m, absolute angle 3–30°, gauge 0.5–2 m,
+railhead width 0.035–0.15 m, spacing 0.05–2 m. A layout is rejected if the
+branch inner rail cannot cross and clear the straight outer rail before exit.
+
+The version-1 wire format has a 22-float header:
+
+| Indices | Meaning |
+| --- | --- |
+| 0–1 | Schema version (1), number of sample rows |
+| 2–3 | Straight and branch centerline lengths |
+| 4 | Visual blade heel station on straight route |
+| 5–6 | Approximate centerline intersection of crossing rails (frog x, y) |
+| 7–9 | Half rail-center separation, divergence sign, visual blade throw |
+| 10–13 | Straight line control points |
+| 14–21 | Diverging cubic control points |
+
+Each subsequent row contains ten floats:
+`[straight_station, branch_station, straight_x, straight_y, branch_x, branch_y, straight_nx, straight_ny, branch_nx, branch_ny]`.
+The rows include both endpoints and share the same longitudinal projection;
+branch samples are equally spaced by arc length, no farther apart than the
+requested spacing. Normals are unit vectors. Both routes can be passed to
+the existing curve APIs using the control points in the header.
+
+This is a geometric starting point for a **visual simulation**, not a
+construction-ready turnout or catalog standard. Frog position, switch heel
+and throw are approximate; flangeways, guard rails, actual blade shapes,
+vertical profile, lock/interlocking state and train routing are left to
+subsequent work. The API is additive; previous calls are unchanged.
 
 ## Build and verify
 
