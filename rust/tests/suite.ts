@@ -298,14 +298,12 @@ function measure(task: () => number) {
 export function benchmark(native: Native) {
     // Same inputs and output representation, including calls through WASM.
     // The reference reuses constructed BCurve objects (its arc-length cache is warm).
-    const inputs = cases
-        .slice(0, 8)
-        .map(c => ({
-            c,
-            curve: curveFor(c),
-            controls: Float64Array.from(c.controls),
-            params: Float64Array.from(ts),
-        }));
+    const inputs = cases.slice(0, 8).map(c => ({
+        c,
+        curve: curveFor(c),
+        controls: Float64Array.from(c.controls),
+        params: Float64Array.from(ts),
+    }));
     const tsSample = () =>
         inputs.reduce((sum, { c, curve }) => sum + segment(curve, c).length, 0);
     const wasmSample = () =>
