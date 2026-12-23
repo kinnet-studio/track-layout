@@ -81,9 +81,58 @@ jobs:
                   path: ${{ runner.temp }}/godot-release-stage/addons/track-layout/bin/*
                   if-no-files-found: error
 
+    web:
+        name: Build and test (web-wasm32)
+        runs-on: ubuntu-24.04
+        timeout-minutes: 30
+        steps:
+            - uses: actions/checkout@v4
+              with:
+                  persist-credentials: false
+            - uses: actions/setup-python@v5
+              with:
+                  python-version: '3.12'
+            - uses: actions/setup-node@v4
+              with:
+                  node-version: '22'
+            - uses: oven-sh/setup-bun@v2
+              with:
+                  bun-version: '1.3.13'
+            - name: Generate the existing parity fixtures
+              run: |
+                  bun install --frozen-lockfile
+                  bun rust/tests/generate.ts
+            - name: Install Godot 4.3 and Emscripten
+              run: |
+                  curl --fail --location --retry 3 -o "$RUNNER_TEMP/godot.zip" https://github.com/godotengine/godot-builds/releases/download/4.3-stable/Godot_v4.3-stable_linux.x86_64.zip
+                  unzip -q "$RUNNER_TEMP/godot.zip" -d "$RUNNER_TEMP/godot"
+                  echo "GODOT4_BIN=$RUNNER_TEMP/godot/Godot_v4.3-stable_linux.x86_64" >> "$GITHUB_ENV"
+                  git clone --quiet --depth 1 --branch 3.1.74 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+                  "$RUNNER_TEMP/emsdk/emsdk" install 3.1.74
+                  "$RUNNER_TEMP/emsdk/emsdk" activate 3.1.74
+                  sudo apt-get update
+                  sudo apt-get install --yes libclang-dev
+            - name: Compile web library
+              env:
+                  CARGO_BUILD_JOBS: '2'
+              run: |
+                  . "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+                  rust/release/build_web.sh
+            - name: Install browser engines
+              run: |
+                  npm install --prefix rust/bench-tools --no-save --no-package-lock playwright@1.56.1
+                  rust/bench-tools/node_modules/.bin/playwright install --with-deps chromium firefox
+            - name: Load compiled library in browsers and test against reference fixtures
+              run: python rust/release/package_release.py test web-wasm32 "$RUNNER_TEMP/godot-release-stage"
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: native-web-wasm32
+                  path: ${{ runner.temp }}/godot-release-stage/addons/track-layout/bin/*
+                  if-no-files-found: error
+
     package:
         runs-on: ubuntu-24.04
-        needs: native
+        needs: [native, web]
         timeout-minutes: 10
         steps:
             - uses: actions/checkout@v4
@@ -98,7 +147,7 @@ jobs:
                   path: release-parts
             - name: Test package assembly
               run: python -m unittest discover -s rust/release -p 'test_*.py' -v
-            - name: Assemble addon from all four tested binaries
+            - name: Assemble addon from all five tested binaries
               run: python rust/release/package_release.py package release-parts dist-godot "$GITHUB_SHA"
             - uses: actions/upload-artifact@v4
               with:
@@ -149,4 +198,4 @@ jobs:
                   gh release create "$tag" dist-godot/track-layout-godot-v"$version".zip dist-godot/track-layout-godot-v"$version".zip.sha256 \
                     --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
                     --title "track-layout Godot addon v$version" \
-                    --notes "Precompiled GDExtension for Godot 4.3+ (Linux x64, Windows x64, macOS ARM64 and Intel). Tested against Godot 4.3 using native parity fixtures. Source: $GITHUB_SHA. Verify the SHA-256 sidecar before installing. Extract addons/ into your Godot project."
+                    --notes "Precompiled GDExtension for Godot 4.3+ (Linux x64, Windows x64, macOS ARM64 and Intel, and web exports without threads). Tested against Godot 4.3 using parity fixtures, the web library in Chromium and Firefox. Source: $GITHUB_SHA. Verify the SHA-256 sidecar before installing. Extract addons/ into your Godot project."

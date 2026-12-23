@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage/test native release builds and assemble the multi-platform Godot addon."""
+"""Stage/test release builds and assemble the multi-platform Godot addon."""
 from __future__ import annotations
 
 import argparse
@@ -22,12 +22,30 @@ STEM = CRATE.replace("-", "_")
 VERSION = tomllib.loads((ROOT / "rust/godot/Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
 GODOT = "4.3"
 BASE = f"https://github.com/godotengine/godot-builds/releases/download/{GODOT}-stable/"
+WEB = "web-wasm32"
 PLATFORMS = {
     "linux-x86_64": ("x86_64-unknown-linux-gnu", f"lib{STEM}.so", f"lib{STEM}.so", "linux.x86_64", "linux.x86_64.zip", f"Godot_v{GODOT}-stable_linux.x86_64"),
     "windows-x86_64": ("x86_64-pc-windows-msvc", f"{STEM}.dll", f"{STEM}.dll", "windows.x86_64", "win64.exe.zip", f"Godot_v{GODOT}-stable_win64_console.exe"),
     "macos-arm64": ("aarch64-apple-darwin", f"lib{STEM}.dylib", f"lib{STEM}.arm64.dylib", "macos.arm64", "macos.universal.zip", "Godot.app/Contents/MacOS/Godot"),
     "macos-x86_64": ("x86_64-apple-darwin", f"lib{STEM}.dylib", f"lib{STEM}.x86_64.dylib", "macos.x86_64", "macos.universal.zip", "Godot.app/Contents/MacOS/Godot"),
+    # The Godot program here is the one that exports; the test itself runs in browsers.
+    WEB: ("wasm32-unknown-emscripten", f"{STEM}.wasm", f"{STEM}.wasm", "web.wasm32", "linux.x86_64.zip", f"Godot_v{GODOT}-stable_linux.x86_64"),
 }
+WEB_TEMPLATE = "web_dlink_nothreads_release.zip"
+WEB_PRESET = """[preset.0]
+name="Web"
+platform="Web"
+runnable=true
+export_filter="all_resources"
+include_filter="*.json"
+exclude_filter=""
+script_export_mode=0
+
+[preset.0.options]
+custom_template/release="{template}"
+variant/extensions_support=true
+variant/thread_support=false
+"""
 
 
 def descriptor() -> str:
@@ -51,15 +69,33 @@ def stage(platform: str, stage_dir: Path) -> Path:
     return stage_dir
 
 
+def fetch(name: str, path: Path) -> None:
+    request = urllib.request.Request(BASE + name, headers={"User-Agent": "Godot-addon-release"})
+    with urllib.request.urlopen(request, timeout=120) as response, path.open("wb") as out:
+        shutil.copyfileobj(response, out)
+
+
+def smoke_web(exe: Path, stage_dir: Path, temp: Path) -> None:
+    """Export the staged demo and run its checks in Chromium and Firefox."""
+    templates = temp / "templates.tpz"
+    fetch(f"Godot_v{GODOT}-stable_export_templates.tpz", templates)
+    with zipfile.ZipFile(templates) as z:
+        template = Path(z.extract("templates/" + WEB_TEMPLATE, temp))
+    (stage_dir / "export_presets.cfg").write_text(WEB_PRESET.format(template=template.as_posix()), encoding="utf-8")
+    site = temp / "site"
+    site.mkdir()
+    # This editor has no library of its own in the stage and says so; the browsers judge the export.
+    subprocess.run([str(exe), "--headless", "--path", str(stage_dir), "--export-release", "Web", str(site / "index.html")],
+                   check=True, timeout=300)
+    subprocess.run(["node", str(ROOT / "rust/release/web_smoke.mjs"), str(site)], check=True, timeout=300)
+
+
 def smoke(platform: str, stage_dir: Path) -> None:
     _, _, _, _, suffix, executable = PLATFORMS[platform]
     with tempfile.TemporaryDirectory(prefix="godot-release-test-") as tmp:
         temp = Path(tmp)
         archive = temp / "godot.zip"
-        url = BASE + f"Godot_v{GODOT}-stable_{suffix}"
-        request = urllib.request.Request(url, headers={"User-Agent": "Godot-addon-release"})
-        with urllib.request.urlopen(request, timeout=120) as response, archive.open("wb") as out:
-            shutil.copyfileobj(response, out)
+        fetch(f"Godot_v{GODOT}-stable_{suffix}", archive)
         if platform.startswith("macos"):
             subprocess.run(["ditto", "-x", "-k", str(archive), str(temp)], check=True)
         else:
@@ -69,6 +105,9 @@ def smoke(platform: str, stage_dir: Path) -> None:
         if not exe.is_file():
             raise RuntimeError(f"Godot executable not found: {exe}")
         exe.chmod(0o755)
+        if platform == WEB:
+            smoke_web(exe, stage_dir, temp)
+            return
         proc = subprocess.run([str(exe), "--headless", "--path", str(stage_dir), "--audio-driver", "Dummy", "--script", "res://smoke.gd"],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace", timeout=180)
         print(proc.stdout, flush=True)

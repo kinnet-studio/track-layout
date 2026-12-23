@@ -24,7 +24,8 @@ class PackageTest(unittest.TestCase):
                 manifest = json.loads(z.read(prefix + "package.json"))
                 self.assertEqual(manifest["version"], release.VERSION)
                 self.assertEqual(manifest["source_commit"], "a" * 40)
-                self.assertEqual(len(z.namelist()), 6)
+                self.assertEqual(len(z.namelist()), 2 + len(release.PLATFORMS))
+                self.assertIn("web-wasm32", manifest["platforms"])
                 self.assertEqual(z.read(prefix + f"{release.NAME}.gdextension").decode(), release.descriptor())
                 for platform, (_, _, filename, feature, _, _) in release.PLATFORMS.items():
                     self.assertEqual(z.read(prefix + "bin/" + filename), platform.encode())

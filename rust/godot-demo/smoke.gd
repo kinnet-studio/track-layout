@@ -92,6 +92,9 @@ func verify() -> void:
 	var sample_ms: float = float(Time.get_ticks_usec() - start) / 1000.0 / 1000.0
 	var report := {"runtime": Engine.get_version_info().string, "cases": fixtures.size(), "comparisons": count, "maxError": max_error, "segment_ms_per_batch": sample_ms, "segments_per_batch": fixtures.size(), "checksum": checksum}
 	print("TRACK_RESULT ", JSON.stringify(report))
+	if OS.has_feature("web"): # an exported project can't be written to
+		quit(0)
+		return
 	var file := FileAccess.open("res://godot-report.json", FileAccess.WRITE)
 	if file == null:
 		push_error("Cannot write report")
