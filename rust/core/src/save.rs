@@ -476,6 +476,28 @@ mod tests {
     const GAUGE: f64 = 1.067;
     const FREE: Protected = &|_| false;
 
+    /// TypeScript empties its storage before loading rather than making it
+    /// anew, so freed numbers queue up behind those that were never used.
+    #[test]
+    fn numbers_after_a_load_follow_the_graph_loaded_into() {
+        let mut graph = TrackGraph::new();
+        line(&mut graph, 0.0);
+        let saved = graph.to_json();
+        graph.load_json(&saved).unwrap();
+        assert_eq!(line(&mut graph, 10.0), 1);
+        assert_eq!(graph.joint_numbers(), [0, 1, 2, 3]);
+        graph.remove_segment(0, FREE).unwrap();
+        graph.load_json(&saved).unwrap();
+        // Joints 0 and 1 came back, so 4 is still ahead of the freed 2 and 3.
+        line(&mut graph, 20.0);
+        assert_eq!(graph.joint_numbers(), [0, 1, 4, 5]);
+
+        let mut fresh = TrackGraph::new();
+        fresh.load_json(&saved).unwrap();
+        line(&mut fresh, 10.0);
+        assert_eq!(fresh.joint_numbers(), [0, 1, 2, 3]);
+    }
+
     fn line(graph: &mut TrackGraph, y: f64) -> u32 {
         let a = graph.create_joint([0., y], [1., 0.], 0.0).unwrap();
         let b = graph.create_joint([100., y], [1., 0.], 0.0).unwrap();

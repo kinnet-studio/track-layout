@@ -192,14 +192,16 @@ fn checked_height(metres: f64) -> Result<f64, Refusal> {
     }
 }
 
-fn stored<T>(items: Vec<(u32, T)>, last_revision: &mut u64) -> crate::Result<Store<Revised<T>>> {
-    let mut store = Store::new(INITIAL_CAPACITY);
+fn put<T>(
+    store: &mut Store<Revised<T>>,
+    items: Vec<(u32, T)>,
+    last_revision: &mut u64,
+) -> crate::Result<()> {
     store.insert_with_numbers(items.into_iter().map(|(n, value)| {
         *last_revision += 1;
         let revision = *last_revision;
         (n, Revised { value, revision })
-    }))?;
-    Ok(store)
+    }))
 }
 
 /// Adds to a list that stands for a JavaScript `Set`.
@@ -523,20 +525,26 @@ impl TrackGraph {
     }
 
     /// Swaps in a loaded graph, listed in the order given. Revisions carry on,
-    /// so that nothing held from before matches.
+    /// so that nothing held from before matches. The numbers must be free of
+    /// repeats and within `MAX_NUMBER`, as `load_json` checks.
     pub(crate) fn replace(
         &mut self,
         joints: Vec<(u32, Joint)>,
         segments: Vec<(u32, Segment)>,
     ) -> crate::Result<()> {
-        let mut index = SpatialIndex::new();
-        for (n, segment) in &segments {
-            index.insert(segment.curve.bounds(), *n);
+        // Emptied one by one, not made anew: TypeScript does this, and it
+        // decides which numbers are handed out after the load.
+        for n in self.segment_numbers() {
+            self.drop_segment(n);
         }
-        let joints = stored(joints, &mut self.last_revision)?;
-        self.segments = stored(segments, &mut self.last_revision)?;
-        self.joints = joints;
-        self.index = index;
+        for n in self.joint_numbers() {
+            self.joints.remove(n);
+        }
+        put(&mut self.joints, joints, &mut self.last_revision)?;
+        for (n, segment) in &segments {
+            self.index.insert(segment.curve.bounds(), *n);
+        }
+        put(&mut self.segments, segments, &mut self.last_revision)?;
         self.changes.push(Change::Replaced);
         Ok(())
     }
