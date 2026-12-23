@@ -111,7 +111,7 @@ jobs:
                   "$RUNNER_TEMP/emsdk/emsdk" install 3.1.74
                   "$RUNNER_TEMP/emsdk/emsdk" activate 3.1.74
                   sudo apt-get update
-                  sudo apt-get install --yes libclang-dev
+                  sudo apt-get install --yes libclang-dev xvfb libgl1-mesa-dri libegl1
             - name: Compile web library
               env:
                   CARGO_BUILD_JOBS: '2'
@@ -123,7 +123,9 @@ jobs:
                   npm install --prefix rust/bench-tools --no-save --no-package-lock playwright@1.56.1
                   rust/bench-tools/node_modules/.bin/playwright install --with-deps chromium firefox
             - name: Load compiled library in browsers and test against reference fixtures
-              run: python rust/release/package_release.py test web-wasm32 "$RUNNER_TEMP/godot-release-stage"
+              env:
+                  LIBGL_ALWAYS_SOFTWARE: '1'
+              run: xvfb-run -a python rust/release/package_release.py test web-wasm32 "$RUNNER_TEMP/godot-release-stage"
             - uses: actions/upload-artifact@v4
               with:
                   name: native-web-wasm32

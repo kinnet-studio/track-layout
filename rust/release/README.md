@@ -42,7 +42,7 @@ python rust/release/package_release.py test web-wasm32 /tmp/stage
 ```
 
 The test needs Playwright with Chromium and Firefox in `rust/bench-tools`, as
-the workflow installs them.
+the workflow installs them, and a screen for Firefox (`xvfb-run` will do).
 
 The release pins the source commit, and `rust/Cargo.lock` pins every Cargo
 dependency: each platform build uses `--locked`, which fails instead of

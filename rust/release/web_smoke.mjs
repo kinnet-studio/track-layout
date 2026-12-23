@@ -79,7 +79,9 @@ try {
             '--enable-unsafe-swiftshader',
         ],
     });
+    // Without a window Firefox has no WebGL on a machine with no graphics card.
     await run('firefox', firefox, {
+        headless: false,
         firefoxUserPrefs: { 'webgl.force-enabled': true },
     });
 } finally {
