@@ -99,6 +99,8 @@ Rules worth stating, since they shape what an app can do. The laying tool enforc
 
 12. **Values that can't make track are refused.** TypeScript accepts any number for a joint's place, tangent and height and for a gauge. The core refuses non-finite and absurdly large values, heights outside the allowed range, a gauge of zero or less, and more or fewer control points than a preview can produce.
 
+13. **Moving the start drops the old end.** In TypeScript, hovering a new start after an end keeps the end and its preview, so a commit would lay the old shape from the new start. The web's own tool never does this, but an app calling the core directly could. The core drops the end and the preview.
+
 Known oddity, kept as it is: when laying, `connectJoints` and the preview pass _joint_ numbers where _segment_ numbers are meant, when they exclude neighbours from the crossing check. It affects only `splits` on sloped track. Fixing it changes saved output, so it is a separate change after stage 2.
 
 ### Structure
