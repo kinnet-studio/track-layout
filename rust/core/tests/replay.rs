@@ -528,6 +528,23 @@ fn difference(
     }
 }
 
+/// What heights, settings and everything else but coordinates agree to.
+const EXACT: f64 = 1e-6;
+
+/// Whether a session's own tolerance applies: a looser one must not hide an
+/// error of a centimetre in a height.
+fn is_coordinate(path: &str) -> bool {
+    [
+        ".point",
+        ".endPoint",
+        ".controls",
+        ".position",
+        ".controlPoints",
+    ]
+    .iter()
+    .any(|name| path.contains(name))
+}
+
 /// Runs a session on the core, comparing each step, and gives the graph.
 fn replay(session: &Session) -> TrackGraph {
     let mut graph = TrackGraph::new();
@@ -544,8 +561,10 @@ fn replay(session: &Session) -> TrackGraph {
                 slack
             } else if snapped {
                 SNAP_TOLERANCE
-            } else {
+            } else if is_coordinate(path) {
                 session.tolerance
+            } else {
+                session.tolerance.min(EXACT)
             }
         };
         let found = difference(&result, &step.result, "result", &tolerance)

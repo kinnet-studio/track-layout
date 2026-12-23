@@ -1,14 +1,21 @@
 import { BCurve } from '@ue-too/curve';
 
 import { CurveCreationEngine } from '../../../src/editing/curve-engine.js';
-import type { NewJointType } from '../../../src/editing/types.js';
+import type { CurveRefusal, NewJointType } from '../../../src/editing/types.js';
 import { Session, type Slack, slackAt } from './graph.js';
+import { SCRIPTS, TYPES, pairSessions } from './laying-scripts.js';
 import { type XY, apart, point, seeded, xy } from './shared.js';
 
 /** For random sessions, whose projection is the accurate one. */
 const ACCURATE = 0.002;
-/** For scripted sessions, which keep TypeScript's own projection. */
-const SAMPLED = 0.1;
+/**
+ * For scripted sessions. They keep TypeScript's own projection, but point where
+ * its sampling is exact, so nothing has to be allowed for it.
+ */
+export const EXACT = 1e-6;
+
+/** What a commit came to; `cancelled` if only the core would have refused. */
+export type Outcome = 'laid' | 'cancelled' | CurveRefusal;
 
 type Hovers = [start: string, end: string];
 
@@ -19,6 +26,7 @@ const covered = {
     shapes: new Set<string>(),
     commits: 0,
     laid: 0,
+    cancelled: 0,
 };
 
 /** Which of the preview's branches for a snapped end this curvature takes. */
@@ -31,7 +39,7 @@ const band = (curvature: number, sharp: number) => {
  * A TypeScript drawing tool on the session's graph. A call to the tool records
  * what it then holds: both hovers, the preview and the settings.
  */
-class Laying extends Session {
+export class Laying extends Session {
     private engine: CurveCreationEngine;
     private straight = false;
 
@@ -257,11 +265,31 @@ class Laying extends Session {
         });
     }
 
-    /** Returns whether the tool was asked; if not, it was cancelled. */
-    commit(): boolean {
+    /** A commit that must come to this, so a script tests what it means to. */
+    commits(expected: Outcome): void {
+        const outcome = this.commit();
+        if (outcome !== expected) {
+            throw new Error(
+                `${this.name}: step ${this.steps.length - 1} gave ` +
+                    `${outcome}, not ${expected}`
+            );
+        }
+    }
+
+    /** Throws unless both ends are at one height. */
+    level(): void {
+        const from = this.engine.newStartJointType?.elevation;
+        const to = this.engine.newEndJointType?.elevation;
+        if (from === undefined || from !== to) {
+            throw new Error(`${this.name}: the ends are at ${from} and ${to}`);
+        }
+    }
+
+    commit(): Outcome {
         if (this.onlyTheCoreRefuses()) {
+            covered.cancelled++;
             this.cancel();
-            return false;
+            return 'cancelled';
         }
         const start = this.engine.newStartJointType;
         const end = this.engine.newEndJointType;
@@ -287,7 +315,7 @@ class Laying extends Session {
             }
             covered.refusals.add(reason);
             this.refused('commit', [], reason);
-            return true;
+            return reason;
         }
         covered.laid++;
         if (hovers !== null) covered.shapes.add(`laid ${hovers.join(' to ')}`);
@@ -315,7 +343,7 @@ class Laying extends Session {
             },
             slack
         );
-        return true;
+        return 'laid';
     }
 
     /** The preview's kind, and the curvature branches that shaped it. */
@@ -350,342 +378,6 @@ class Laying extends Session {
         return [x + 0.05, y + 0.02];
     }
 }
-
-/**
- * Two curves of one arc, turning left by `turn` over `length` metres each,
- * heading east at `middle`. Gives its joints and segments from west to east.
- */
-function track(
-    s: Laying,
-    middle: XY,
-    length: number,
-    turn: number,
-    height = 0
-) {
-    const radius = turn === 0 ? 0 : length / turn;
-    const at = (side: number): { position: XY; tangent: XY } => {
-        const heading = side * turn;
-        const [dx, dy] =
-            turn === 0
-                ? [side * length, 0]
-                : [
-                      radius * Math.sin(heading),
-                      radius * (1 - Math.cos(heading)),
-                  ];
-        return {
-            position: [middle[0] + dx, middle[1] + dy],
-            tangent: [Math.cos(heading), Math.sin(heading)],
-        };
-    };
-    const joints = [-1, 0, 1].map(side => {
-        const { position, tangent } = at(side);
-        return s.joint(position, tangent, height);
-    });
-    const reach = turn === 0 ? length / 2 : radius * Math.tan(turn / 2);
-    const segments = [-1, 0].map((side, i) => {
-        const { position, tangent } = at(side);
-        const control: XY = [
-            position[0] + tangent[0] * reach,
-            position[1] + tangent[1] * reach,
-        ];
-        return s.connect(joints[i]!, joints[i + 1]!, [control])!;
-    });
-    return { joints, segments };
-}
-
-const TYPES = [
-    'new',
-    'contrained',
-    'extendingTrack',
-    'branchJoint',
-    'branchCurve',
-] as const;
-
-/** Track lengths and turns: straight, and three radii around the thresholds. */
-const ARCS = {
-    straight: [40, 0],
-    'radius 300': [40, 40 / 300],
-    'radius 70': [35, 35 / 70],
-    'radius 30': [18, 18 / 30],
-} as const;
-
-/** What a session does between choosing its two ends and committing. */
-const VARIANTS: Record<
-    string,
-    (s: Laying, from: () => XY, to: () => XY) => void
-> = {
-    plain: (s, from, to) => {
-        s.hoverStart(from());
-        s.hoverEnd(to());
-    },
-    flipped: (s, from, to) => {
-        s.flipStart();
-        s.flipEnd();
-        s.hoverStart(from());
-        s.hoverEnd(to());
-    },
-    'straight line': (s, from, to) => {
-        s.toggleStraightLine();
-        s.hoverStart(from());
-        s.hoverEnd(to());
-        s.flipStart();
-    },
-    adjusted: (s, from, to) => {
-        s.hoverStart(from());
-        s.hoverEnd(to());
-        s.flipStart();
-        s.flipEnd();
-        // A flip against a turned tangent is used up by this hover.
-        s.hoverEnd(to());
-        for (let i = 0; i < 5; i++) s.tension(1);
-        s.toggleStraightLine();
-        for (let i = 0; i < 8; i++) s.tension(-1);
-        s.toggleStraightLine();
-        s.flipEnd();
-    },
-};
-
-/** Every start and end pair of the table in new-joint.ts, laid each way. */
-function pairSessions(): Laying[] {
-    const sessions: Laying[] = [];
-    for (const [arc, [length, turn]] of Object.entries(ARCS)) {
-        for (const from of TYPES) {
-            for (const to of TYPES) {
-                for (const [variant, run] of Object.entries(VARIANTS)) {
-                    const s = new Laying(
-                        `${from} to ${to}, ${arc}, ${variant}`,
-                        SAMPLED
-                    );
-                    const a = track(s, [0, 0], length, turn);
-                    const b = track(s, [130, 25], length, -turn);
-                    // At t = k/500, where TypeScript's sampling is exact.
-                    const starts: Record<(typeof TYPES)[number], () => XY> = {
-                        new: () => [45, -25],
-                        contrained: () => s.beside(a.segments[1]!, 0.6, 1.1),
-                        extendingTrack: () => s.near(a.joints[2]!),
-                        branchJoint: () => s.near(a.joints[1]!),
-                        branchCurve: () => s.beside(a.segments[0]!, 0.6),
-                    };
-                    const ends: Record<(typeof TYPES)[number], () => XY> = {
-                        new: () => [80, 45],
-                        contrained: () => s.beside(b.segments[0]!, 0.4, -1.1),
-                        extendingTrack: () => s.near(b.joints[0]!),
-                        branchJoint: () => s.near(b.joints[1]!),
-                        branchCurve: () => s.beside(b.segments[1]!, 0.4),
-                    };
-                    run(s, starts[from], ends[to]);
-                    s.commit();
-                    sessions.push(s);
-                }
-            }
-        }
-    }
-    return sessions;
-}
-
-/** One script for each refusal and height rule, by name. */
-const SCRIPTS: Record<string, (s: Laying) => void> = {
-    'lay, extend and commit twice': s => {
-        const lay = (from: XY, to: XY) => {
-            s.hoverStart(from);
-            s.hoverEnd(to);
-            s.commit();
-        };
-        s.commit();
-        s.hoverStart([0, 0]);
-        s.commit();
-        s.hoverEnd([10, 0]);
-        lay([0, 0], [60, 0]);
-        s.commit();
-        lay([60, 0], [120, 20]);
-        lay([120, 20], [180, 20]);
-        lay([0, 0], [-60, 30]);
-        lay([30, 0], [90, 40]);
-        s.hoverStart([0, 60]);
-        s.hoverStart([0, 70]);
-        s.hoverEnd([60, 70]);
-        s.cancel();
-        s.commit();
-    },
-    'closing a gap needs a flip': s => {
-        const west = s.lay([0, 0], [50, 0]);
-        const east = s.lay([90, 0], [140, 0]);
-        for (const flip of [false, true]) {
-            s.hoverStart(s.near(west.b));
-            s.hoverEnd(s.near(east.a));
-            if (flip) s.flipEnd();
-            s.commit();
-        }
-    },
-    'extending at the wrong angle': s => {
-        const { a, b } = s.lay([0, 0], [50, 0]);
-        s.hoverStart(s.near(b));
-        s.hoverEnd([100, 10]);
-        s.flipStart();
-        s.commit();
-        s.hoverStart([100, 10]);
-        s.hoverEnd(s.near(b));
-        s.flipEnd();
-        s.commit();
-        s.toggleStraightLine();
-        s.hoverStart(s.near(a));
-        s.hoverEnd([40, 20]);
-        s.flipStart();
-        s.commit();
-    },
-    'gauges must match': s => {
-        const first = s.lay([0, 0], [50, 0]);
-        const second = s.lay([50, 0.0001], [90, 30]);
-        const junction = track(s, [0, 60], 40, 0);
-        const lay = (from: XY, to: XY) => {
-            s.hoverStart(from);
-            s.hoverEnd(to);
-            s.commit();
-        };
-        s.gauge(1.435);
-        lay(s.near(first.b), [100, -20]);
-        lay([100, -20], s.near(first.a));
-        lay(s.near(junction.joints[1]!), [60, 90]);
-        lay([60, 90], s.near(junction.joints[1]!));
-        lay(s.beside(second.segment, 0.4), [90, -20]);
-        lay([20, 30], s.beside(first.segment, 0.4));
-        // Beside track only takes its direction.
-        lay(s.beside(first.segment, 0.6, -1.1), [100, -25]);
-        lay([120, 0], [160, 0]);
-        s.hoverStart(s.near(first.b));
-        s.hoverEnd([120, -30]);
-        s.gauge(1.067);
-        s.commit();
-    },
-    'branches stay level': s => {
-        const flat = s.lay([0, 0], [80, 0]);
-        const ramp = s.lay([0, 60], [80, 60]);
-        s.height(ramp.b, 4);
-        const other = s.lay([0, -60], [80, -60]);
-        const lay = (from: XY, to: XY) => {
-            s.hoverStart(from);
-            s.hoverEnd(to);
-            s.commit();
-        };
-        lay(s.beside(ramp.segment, 0.4), [100, 40]);
-        lay([0, 30], s.beside(ramp.segment, 0.6));
-        s.hoverStart(s.beside(flat.segment, 0.4));
-        s.hoverEnd([80, 30]);
-        // Nothing moves while the start is a branch.
-        s.raise();
-        s.lower();
-        s.commit();
-        s.elevation(3);
-        lay([100, -30], [140, -30]);
-        s.elevation(0);
-        // The start keeps the height it was hovered with.
-        s.hoverStart(s.beside(other.segment, 0.4));
-        s.elevation(3);
-        s.hoverEnd([80, -30]);
-        s.commit();
-        s.elevation(0);
-        const third = s.lay([0, -90], [80, -90]);
-        lay([80, -120], s.beside(third.segment, 0.6));
-    },
-    'protected track is not branched from': s => {
-        const flat = s.lay([0, 0], [80, 0]);
-        s.protect(flat.segment);
-        const lay = (from: XY, to: XY) => {
-            s.hoverStart(from);
-            s.hoverEnd(to);
-            s.commit();
-        };
-        lay(s.beside(flat.segment, 0.4), [80, 30]);
-        lay([0, 30], s.beside(flat.segment, 0.6));
-        // Extending it and laying beside it leave it whole.
-        lay(s.near(flat.b), [130, 10]);
-        lay(s.beside(flat.segment, 0.4, 1.1), [70, 30]);
-        s.protect(flat.segment, false);
-        lay(s.beside(flat.segment, 0.4), [80, -30]);
-    },
-    'ends already joined': s => {
-        const flat = s.lay([0, 0], [80, 0]);
-        const lay = (from: XY, to: XY) => {
-            s.hoverStart(from);
-            s.hoverEnd(to);
-            s.commit();
-        };
-        lay(s.near(flat.a), s.near(flat.b));
-        lay(s.near(flat.b), s.near(flat.a));
-        lay(s.near(flat.a), s.beside(flat.segment, 0.6));
-        lay(s.beside(flat.segment, 0.4), s.near(flat.b));
-        lay(s.beside(flat.segment, 0.2), s.beside(flat.segment, 0.8));
-    },
-    'curve to curve between crossing tracks': s => {
-        const level = s.lay([0, 0], [100, 0]);
-        const across = s.lay([50, -50], [50, 50]);
-        s.hoverStart(s.beside(level.segment, 0.2));
-        s.hoverEnd(s.beside(across.segment, 0.8));
-        s.commit();
-    },
-    'raise and lower': s => {
-        s.raise();
-        s.raise();
-        s.lower();
-        s.hoverStart([0, 0]);
-        s.raise();
-        s.hoverEnd([60, 0]);
-        s.raise();
-        s.raise();
-        s.lower();
-        s.commit();
-        s.elevation(0);
-        s.elevationStep(0.25);
-        s.hoverStart([0, 30]);
-        s.hoverEnd([60, 30]);
-        s.lower();
-        s.lower();
-        s.lower();
-        s.commit();
-        s.elevationStep(1);
-        s.elevation(0);
-        const flat = s.lay([0, 60], [60, 60]);
-        s.hoverStart(s.near(flat.b));
-        s.hoverEnd([100, 80]);
-        s.raise();
-        s.raise();
-        s.commit();
-        s.elevation(0);
-        s.hoverStart(s.beside(flat.segment, 0.4, 1.1));
-        s.raise();
-        s.hoverEnd([60, 90]);
-        s.lower();
-        s.lower();
-        s.commit();
-        s.elevation(200);
-        s.hoverStart([0, 120]);
-        s.hoverEnd([60, 120]);
-        s.raise();
-        s.elevation(-250);
-        s.hoverEnd([60, 120]);
-        s.lower();
-        s.commit();
-    },
-    'sloped track from and to its joints': s => {
-        const ramp = s.lay([0, 0], [60, 0]);
-        s.height(ramp.b, 5);
-        s.elevation(5);
-        s.hoverStart(s.near(ramp.b));
-        s.elevation(2);
-        s.hoverEnd([120, 10]);
-        s.commit();
-        s.elevation(1.005);
-        s.hoverStart([0, 40]);
-        s.elevation(5);
-        s.hoverEnd(s.near(ramp.b));
-        s.commit();
-        // The joint at the foot of the ramp is at 0.
-        s.elevation(0);
-        s.hoverStart(s.near(ramp.a));
-        s.hoverEnd([-60, 10]);
-        s.commit();
-    },
-};
 
 /**
  * TypeScript's projection as the core does it: the same 500 samples, then a
@@ -864,9 +556,10 @@ export function recordLaying() {
     const { getProjection } = BCurve.prototype;
     console.info = console.warn = () => {};
     try {
-        const scripted = pairSessions();
+        const create = (name: string) => new Laying(name, EXACT);
+        const scripted = pairSessions(create);
         for (const [name, script] of Object.entries(SCRIPTS)) {
-            const s = new Laying(name, SAMPLED);
+            const s = create(name);
             script(s);
             scripted.push(s);
         }
@@ -881,6 +574,7 @@ export function recordLaying() {
             ),
             commits: covered.commits,
             laid: covered.laid,
+            cancelled: covered.cancelled,
         };
     } finally {
         BCurve.prototype.getProjection = getProjection;

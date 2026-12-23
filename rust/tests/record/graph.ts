@@ -28,6 +28,7 @@ export const pointers = {
     recorded: 0,
     tooClose: 0,
     disagreed: 0,
+    tooSlack: 0,
     otherHeight: 0,
 };
 
@@ -344,6 +345,17 @@ export class Session {
                     PROJECTION_MARGIN,
                     found.hitType === 'edge'
                 );
+                // Near a cusp, where they could be almost anything. A curve
+                // hit's tangent has a length, so its share of that is what
+                // counts.
+                const size = Math.hypot(...xy(found.tangent));
+                if (
+                    near.curvature > 1 ||
+                    Math.max(...near.tangent) > 0.5 * size
+                ) {
+                    pointers.tooSlack++;
+                    return;
+                }
                 slack = {
                     'result.ok.t': PROJECTION_MARGIN / speed,
                     'result.ok.tangent[0]': near.tangent[0],

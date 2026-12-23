@@ -44,7 +44,9 @@ export async function recordAll(): Promise<void> {
         pointers.tooClose,
         'too close to call,',
         pointers.disagreed,
-        'where TypeScript is further off and',
+        'where TypeScript is further off,',
+        pointers.tooSlack,
+        'too near a cusp and',
         pointers.otherHeight,
         'with another height (D10)'
     );
@@ -62,6 +64,8 @@ export async function recordAll(): Promise<void> {
         laying.commits,
         'commits, of which',
         laying.laid,
-        'laid'
+        'laid;',
+        laying.cancelled,
+        'cancelled that only the core would refuse'
     );
 }
