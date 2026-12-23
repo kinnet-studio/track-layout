@@ -1,5 +1,6 @@
 //! The shape of a curve about to be laid, ported operation for operation from
-//! `PreviewCurveCalculator` in src/editing/new-joint.ts.
+//! `PreviewCurveCalculator` in src/editing/new-joint.ts, except for the choice
+//! of direction at the end of a curve between two tracks.
 use crate::{angle_between, graph::js_round, norm, unit, Curve, OnSegment, Point};
 use std::f64::consts::PI;
 
@@ -206,20 +207,25 @@ fn facing(tangent: Point, from: Point, to: Point, flipped: &mut bool) -> Point {
     tangent
 }
 
-/// The largest curvature at 101 places. Infinite where a curve stops and turns
-/// back, or if it can't be drawn.
+/// The largest curvature at 101 places. Infinite if the curve turns back between
+/// two of them, which along a straight line shows no curvature, or if it can't
+/// be drawn.
 fn sharpest_bend(controls: &[Point]) -> f64 {
     let Ok(curve) = Curve::new(controls) else {
         return f64::INFINITY;
     };
-    (0..=100).fold(0.0, |sharpest, i| {
-        let bend = curve.curvature(f64::from(i) / 100.0).abs();
-        if bend.is_nan() {
-            f64::INFINITY
-        } else {
-            bend.max(sharpest)
+    let mut before = curve.derivative(0.0);
+    let mut sharpest: f64 = 0.0;
+    for i in 0..=100 {
+        let t = f64::from(i) / 100.0;
+        let (heading, bend) = (curve.derivative(t), curve.curvature(t).abs());
+        if bend.is_nan() || before[0] * heading[0] + before[1] * heading[1] < 0.0 {
+            return f64::INFINITY;
         }
-    })
+        sharpest = sharpest.max(bend);
+        before = heading;
+    }
+    sharpest
 }
 
 fn quadratic(from: Point, to: Point, tangent: Point, curvature: f64, tension: f64) -> Vec<Point> {
@@ -364,6 +370,32 @@ mod tests {
                     let other = settings.shape(&start, &end).controls;
                     assert!(other[2][1] * y > 100.);
                     assert!(sharpest_bend(&other) > 1. / 5.);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn track_along_a_straight_line_does_not_double_back() {
+        // There is no bend to compare: one way overshoots and comes back.
+        for (along, tension) in [(EAST, 1.0), ([0., 1.], 1.0), ([0.6, 0.8], 0.5), (EAST, 2.0)] {
+            for drawn in [1., -1.] {
+                let on = OnSegment {
+                    segment: 0,
+                    t: 0.5,
+                    point: scale(along, 1000.),
+                    tangent: scale(along, drawn),
+                    curvature: 0.0,
+                    elevation: 0.0,
+                    sloped: false,
+                };
+                let beside = End::BesideTrack { on, elevation: 0.0 };
+                for end in [beside, End::BranchCurve(on)] {
+                    let mut settings = ShapeSettings::new();
+                    settings.set_tension(tension);
+                    let controls = settings.shape(&branching(0., 0., along), &end).controls;
+                    let length = Curve::new(&controls).unwrap().length();
+                    assert!((length - 1000.).abs() < 1e-6, "{end:?}: {length}");
                 }
             }
         }

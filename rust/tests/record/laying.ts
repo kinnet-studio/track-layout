@@ -436,10 +436,14 @@ function accurateProjection(this: BCurve, p: { x: number; y: number }) {
     return { projection: this.get(bestT), tVal: bestT };
 }
 
-/** The largest curvature of a cubic at 101 places. */
+/**
+ * The largest curvature of a cubic at 101 places, or infinite if it turns back
+ * between two of them.
+ */
 function sharpestBend({ cps }: PreviewCurveResult): number {
     const [a, b, c, d] = cps.map(xy) as [XY, XY, XY, XY];
     let sharpest = 0;
+    let before: number[] | null = null;
     for (let i = 0; i <= 100; i++) {
         const [t, u] = [i / 100, 1 - i / 100];
         const first = [0, 1].map(
@@ -456,8 +460,13 @@ function sharpestBend({ cps }: PreviewCurveResult): number {
         const bend =
             Math.abs(first[0]! * second[1]! - first[1]! * second[0]!) /
             Math.hypot(...first) ** 3;
-        sharpest = Number.isNaN(bend) ? Infinity : Math.max(sharpest, bend);
-        if (sharpest === Infinity) break;
+        const along: number =
+            before === null
+                ? 1
+                : before[0]! * first[0]! + before[1]! * first[1]!;
+        if (Number.isNaN(bend) || along < 0) return Infinity;
+        sharpest = Math.max(sharpest, bend);
+        before = first;
     }
     return sharpest;
 }
@@ -492,13 +501,18 @@ function gentlerPreview(
         flips._previewEndTangentFlipped = flipped;
         return getPreviewCurve.call(this, start, end);
     };
-    const [drawn, turned] = [false, true].map(f => sharpestBend(reach(f)));
-    const closeness = turned! / (drawn! * 0.999) - 1;
-    if (Math.abs(closeness) < 1e-4) {
+    const drawn = sharpestBend(reach(false));
+    const turned = sharpestBend(reach(true));
+    const limit = drawn * 0.999;
+    if (
+        (turned === 0 && drawn === 0) ||
+        Math.abs(turned - limit) < 1e-4 * limit
+    ) {
         throw new Error('two curves too alike to be sure which the core takes');
     }
-    covered.shapes.add(closeness < 0 ? 'end turned' : 'end as drawn');
-    const chosen = reach(closeness < 0 !== _previewEndTangentFlipped);
+    const turn = turned < limit;
+    covered.shapes.add(turn ? 'end turned' : 'end as drawn');
+    const chosen = reach(turn !== _previewEndTangentFlipped);
     flips._previewEndTangentFlipped = _previewEndTangentFlipped;
     return chosen;
 }

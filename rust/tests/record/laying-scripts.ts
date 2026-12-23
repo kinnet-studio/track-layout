@@ -184,6 +184,16 @@ export const SCRIPTS: Record<string, (s: Laying) => void> = {
         s.flipEnd();
         s.commits('laid');
     },
+    'along a straight track, against its direction and with it': s => {
+        // No bend shows which way round the end is right.
+        const { segment } = s.lay([0, 0], [100, 0]);
+        const beside = (t: number) => s.beside(segment, t, 1.1);
+        draw(s, beside(0.7), beside(0.3), 'laid');
+        draw(s, [20, -30], [80, -30], 'laid');
+        draw(s, [180, -30], [120, -30], 'laid');
+        // From the middle of one to the middle of the other, drawn towards it.
+        draw(s, [44, -30], [156, -30], 'laid');
+    },
     'extending at the wrong angle': s => {
         const { a, b } = s.lay([0, 0], [50, 0]);
         s.hoverStart(s.near(b));

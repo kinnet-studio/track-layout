@@ -19,6 +19,7 @@ static func run() -> Array[String]:
 	laying_without_a_graph(failures)
 	laying_in_handlers(failures)
 	connecting_curves(failures)
+	along_a_straight_track(failures)
 	readme_example(failures)
 	return failures
 
@@ -546,9 +547,6 @@ static func laying_in_handlers(failures: Array[String]) -> void:
 	check(failures, "commit that loses the tool", commit.call().ok, true)
 	check(failures, "lost tool is freed", weak_tool.get_ref() == null, true)
 
-# `pavement_widths` above and the two functions below are copied into
-# rust/README.md.
-
 ## How far a curve turns in all, in degrees.
 static func turning(controls: PackedFloat64Array) -> float:
 	var samples := TrackLayoutRust.new().sample_centerline(controls, 0.25)
@@ -592,6 +590,22 @@ static func connecting_curves(failures: Array[String]) -> void:
 				var turned := turning(controls)
 				if turned > crossing[1]:
 					failures.append("%sturns %.0f degrees" % [label, turned])
+
+## Along a straight track no bend shows which way round the end is right.
+static func along_a_straight_track(failures: Array[String]) -> void:
+	var graph := TrackGraphRust.new()
+	graph.snap_distance = 20
+	graph.new_segment_style = {"bed": true, "bedWidth": 45}
+	var laying := TrackLayingRust.for_graph(graph)
+	lay(laying, 0, 0, 3000, 0)
+	for ends: Array in [[1000, 2000, 30], [2000, 1000, -30]]:
+		check(failures, "start beside the runway", laying.hover_start(ends[0], ends[2]).end.type, "besideTrack")
+		laying.hover_end(ends[1], ends[2])
+		check(failures, "track beside the runway doesn't turn back", turning(laying.get_preview().controls) < 1, true)
+		check(failures, "track beside the runway", laying.commit().ok, true)
+
+# `pavement_widths` above and the two functions below are copied into
+# rust/README.md.
 
 ## Points to draw each segment with, by segment number.
 static func centerlines(graph: TrackGraphRust) -> Dictionary:
