@@ -93,6 +93,8 @@ Rules worth stating, since they shape what an app can do. The laying tool enforc
 8. **No loops or zero-length track.** TypeScript accepts a segment from a joint back to itself, or between two ends at the same point. A longer snap distance makes that an easy slip, so both laying and `connect_joints` refuse it, with the new reason `sameEnds`.
 9. **A refusal changes nothing.** TypeScript can split the start segment and then fail to join the end. The core checks everything first. If the graph changed after a hover so that its joint or segment is gone or different, the lay is refused as `staleHover`, even if the number has been reused.
 
+10. **A curve snap reports its own segment's height.** When several segments are within reach, TypeScript returns the nearest one but keeps the height of the first it looked at. The core returns the nearest segment's height.
+
 Known oddity, kept as it is: when laying, `connectJoints` and the preview pass _joint_ numbers where _segment_ numbers are meant, when they exclude neighbours from the crossing check. It affects only `splits` on sloped track. Fixing it changes saved output, so it is a separate change after stage 2.
 
 ### Structure
@@ -134,7 +136,7 @@ The JSON is exactly what `TrackGraph.serialize()` writes today: `{joints, segmen
 
 1. **Replayed edits.** A Bun script runs scripted sessions (lay, extend, branch, split, remove, change heights, save, load) against the TypeScript graph and records the result of every step. Rust tests replay them. They cover each rule above, each refusal, number reuse after removals, and the existing banana scene.
     - Numbers, connections, directions, refusals and event order must match exactly. Event order is compared with the curve manager's stream plus the graph's split events.
-    - Steps that hit differences 5 to 9 are left out of the comparison and tested in Rust on their own.
+    - Steps that hit differences 5 to 10 are left out of the comparison and tested in Rust on their own.
     - Coordinates and `t` must match to 1e-6 where the script gives exact inputs.
     - Steps that snap to a curve allow for difference 1: segments in those scripts are at most 100 m and positions must agree to 0.1 m.
 2. **Random sessions.** A seeded generator makes several hundred short sessions of the same kind, to find cases nobody listed.
