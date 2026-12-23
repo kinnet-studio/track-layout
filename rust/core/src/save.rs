@@ -1069,6 +1069,41 @@ mod tests {
 
     #[test]
     #[cfg_attr(debug_assertions, ignore = "timed in release builds")]
+    fn loading_over_a_large_graph_is_quick() {
+        let grid: Vec<Point> = (0..20_000)
+            .map(|i| [f64::from(i % 100) * 20.0, f64::from(i / 100) * 5.0])
+            .collect();
+        let coincident = vec![[0.0, 0.0]; 1600];
+        for starts in [grid, coincident] {
+            let (mut joints, mut segments) = (Vec::new(), Vec::new());
+            for (i, [x, y]) in starts.into_iter().enumerate() {
+                for (end, x) in [x, x + 10.0].into_iter().enumerate() {
+                    let mut joint = valid()["joints"][0].clone();
+                    joint["jointNumber"] = json!(2 * i + end);
+                    joint["position"] = json!({"x": x, "y": y});
+                    joints.push(joint);
+                }
+                let mut segment = valid()["segments"][0].clone();
+                segment["segmentNumber"] = json!(i);
+                segment["t0Joint"] = json!(2 * i);
+                segment["t1Joint"] = json!(2 * i + 1);
+                segment["controlPoints"] =
+                    json!([{"x": x, "y": y}, {"x": x + 5.0, "y": y}, {"x": x + 10.0, "y": y}]);
+                segments.push(segment);
+            }
+            let mut graph = loaded(&json!({"joints": joints, "segments": segments}));
+
+            let began = std::time::Instant::now();
+            graph
+                .load_json(r#"{"joints": [], "segments": []}"#)
+                .unwrap();
+            assert!(began.elapsed().as_secs_f64() < 1.0, "{:?}", began.elapsed());
+            assert_eq!(graph.segment_numbers(), [0; 0]);
+        }
+    }
+
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "timed in release builds")]
     fn loading_high_numbers_is_quick() {
         let joints: Vec<Value> = (0..5000)
             .map(|i| {

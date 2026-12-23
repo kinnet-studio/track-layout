@@ -538,19 +538,23 @@ impl TrackGraph {
         joints: Vec<(u32, Joint)>,
         segments: Vec<(u32, Segment)>,
     ) -> crate::Result<()> {
-        // Emptied one by one, not made anew: TypeScript does this, and it
-        // decides which numbers are handed out after the load.
+        // The stores are emptied one by one, not made anew: TypeScript does
+        // this, and it decides which numbers are handed out after the load.
         for n in self.segment_numbers() {
-            self.drop_segment(n);
+            self.segments.remove(n);
         }
         for n in self.joint_numbers() {
             self.joints.remove(n);
         }
+        // An emptied index is the same as a new one, and removing from it
+        // entry by entry takes seconds on a large layout.
+        let mut index = SpatialIndex::new();
         put(&mut self.joints, joints, &mut self.last_revision)?;
         for (n, segment) in &segments {
-            self.index.insert(segment.curve.bounds(), *n);
+            index.insert(segment.curve.bounds(), *n);
         }
         put(&mut self.segments, segments, &mut self.last_revision)?;
+        self.index = index;
         self.changes.push(Change::Replaced);
         Ok(())
     }
