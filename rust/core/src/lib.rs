@@ -1,11 +1,15 @@
 //! Independent planar Bézier geometry. No browser or Godot dependencies.
 mod curve;
+mod graph;
 mod quadrature;
 mod spatial;
 mod store;
 mod turnout;
 mod vector;
 pub use curve::{Bounds, Curve, Projection};
+pub use graph::{
+    Change, Entity, Joint, LineStyle, Protected, Refusal, Segment, SegmentStyle, TrackGraph,
+};
 pub use spatial::SpatialIndex;
 pub use store::{Store, MAX_NUMBER};
 pub use turnout::sample_turnout;
