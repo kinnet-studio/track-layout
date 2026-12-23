@@ -71,10 +71,11 @@ func verify() -> void:
 				quit(1)
 				return
 		count += a.size() + b.size()
-	if not ClassDB.class_exists("TrackGraphRust"):
-		push_error("TrackGraphRust not registered")
-		quit(1)
-		return
+	for name in ["TrackGraphRust", "TrackLayingRust"]:
+		if not ClassDB.class_exists(name):
+			push_error(name + " not registered")
+			quit(1)
+			return
 	var graph_failures: Array[String] = load("res://graph_smoke.gd").run()
 	for failure in graph_failures:
 		push_error(failure)

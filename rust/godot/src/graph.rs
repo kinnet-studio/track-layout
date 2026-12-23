@@ -274,12 +274,6 @@ impl TrackGraphRust {
 }
 
 impl TrackGraphRust {
-    /// Whether the segment may be neither removed, split nor moved in height.
-    #[allow(dead_code)]
-    pub(crate) fn is_protected(&self, n: u32) -> bool {
-        self.protected.contains(&n)
-    }
-
     /// Runs an edit of the core with the segments protected at that moment.
     /// `publish` must follow, once the borrow has ended.
     pub(crate) fn change<T>(&mut self, edit: impl FnOnce(&mut TrackGraph, Protected) -> T) -> T {

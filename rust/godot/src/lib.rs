@@ -1,5 +1,6 @@
 mod convert;
 mod graph;
+mod laying;
 use godot::prelude::*;
 struct TrackLayoutExtension;
 #[gdextension]

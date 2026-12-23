@@ -2,7 +2,7 @@
 //! dictionaries that methods take and return.
 use godot::prelude::*;
 use track_layout_core::{
-    Crossing, Hit, Joint, LineStyle, OnSegment, Point, Refusal, Segment, SegmentStyle,
+    Crossing, End, Hit, Joint, LineStyle, OnSegment, Point, Refusal, Segment, SegmentStyle,
 };
 
 const TRACK_STYLES: [&str; 2] = ["ballasted", "slab"];
@@ -19,6 +19,11 @@ pub fn points(flat: &[f64]) -> Vec<Point> {
         return Vec::new();
     }
     flat.chunks_exact(2).map(|p| [p[0], p[1]]).collect()
+}
+
+/// The opposite of `points`.
+pub fn flat(points: &[Point]) -> PackedFloat64Array {
+    points.iter().flatten().copied().collect()
 }
 
 /// Whether the refusal means a mistake in the app, not a move that the track
@@ -48,8 +53,12 @@ pub fn log_non_finite_height(metres: f64) {
 pub fn reply(result: Result<VarDictionary, Refusal>) -> VarDictionary {
     result.unwrap_or_else(|refusal| {
         log_mistake(refusal);
-        vdict! { "ok": false, "reason": refusal.name() }
+        refused(refusal.name())
     })
+}
+
+pub fn refused(reason: &str) -> VarDictionary {
+    vdict! { "ok": false, "reason": reason }
 }
 
 fn wide(numbers: &[u32]) -> PackedInt64Array {
@@ -78,9 +87,8 @@ pub fn joint(joint: &Joint) -> VarDictionary {
 }
 
 pub fn segment(segment: &Segment) -> VarDictionary {
-    let controls: PackedFloat64Array = segment.curve.points().iter().flatten().copied().collect();
     vdict! {
-        "controls": controls,
+        "controls": flat(segment.curve.points()),
         "start": segment.start,
         "end": segment.end,
         "from": segment.from,
@@ -128,6 +136,35 @@ fn on_segment(kind: &str, on: OnSegment) -> VarDictionary {
         "elevation": on.elevation,
         "sloped": on.sloped,
     }
+}
+
+/// A hovered end of the laying tool.
+pub fn end(end: &End) -> VarDictionary {
+    let kind = match end {
+        End::Free { .. } => "free",
+        End::BesideTrack { .. } => "besideTrack",
+        End::TrackEnd { .. } => "trackEnd",
+        End::BranchJoint { .. } => "branchJoint",
+        End::BranchCurve(_) => "branchCurve",
+    };
+    let [x, y] = end.point();
+    let mut dictionary = vdict! {
+        "type": kind,
+        "x": x,
+        "y": y,
+        "elevation": end.elevation(),
+    };
+    match *end {
+        End::Free { .. } => {}
+        End::TrackEnd { joint, .. } | End::BranchJoint { joint, .. } => {
+            dictionary.set("joint", joint);
+        }
+        End::BesideTrack { on, .. } | End::BranchCurve(on) => {
+            dictionary.set("segment", on.segment);
+            dictionary.set("t", on.t);
+        }
+    }
+    dictionary
 }
 
 pub fn crossing(crossing: Crossing) -> VarDictionary {

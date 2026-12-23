@@ -13,6 +13,11 @@ static func run() -> Array[String]:
 	clear_while_delivering(failures)
 	protection(failures)
 	handlers_that_let_go(failures)
+	airfield(failures)
+	laying_refusals(failures)
+	laying_settings(failures)
+	laying_without_a_graph(failures)
+	laying_in_handlers(failures)
 	return failures
 
 static func check(failures: Array[String], label: String, actual: Variant, expected: Variant) -> void:
@@ -264,3 +269,275 @@ static func handlers_that_let_go(failures: Array[String]) -> void:
 	check(failures, "edit that loses the graph", edit.call(1, 3), {"ok": true})
 	check(failures, "signals of a lost graph", last, [0, 1])
 	check(failures, "lost graph is freed", weak.get_ref() == null, true)
+
+## Hovers both ends and commits, as a player's two clicks do.
+static func lay(laying: TrackLayingRust, from_x: float, from_y: float, to_x: float, to_y: float) -> Dictionary:
+	laying.hover_start(from_x, from_y)
+	laying.hover_end(to_x, to_y)
+	return laying.commit()
+
+## Pavement widths by segment number, kept right as the graph changes.
+static func pavement_widths(graph: TrackGraphRust) -> Dictionary:
+	var widths := {}
+	graph.segment_split.connect(func(old: int, first: int, second: int, _joint: int, _t: float):
+		# A half can have the old number, so take the width out first.
+		var width: float = widths[old]
+		widths.erase(old)
+		widths[first] = width
+		widths[second] = width)
+	graph.segment_removed.connect(func(segment: int): widths.erase(segment))
+	graph.graph_replaced.connect(func(): widths.clear())
+	return widths
+
+static func airfield(failures: Array[String]) -> void:
+	var graph := TrackGraphRust.new()
+	graph.snap_distance = 20
+	var laying := TrackLayingRust.for_graph(graph)
+	var widths := pavement_widths(graph)
+	var events := record(graph)
+
+	check(failures, "runway start", laying.hover_start(0, 0), {"ok": true, "end": {"type": "free", "x": 0.0, "y": 0.0, "elevation": 0.0}})
+	check(failures, "preview before an end", laying.get_preview(), {})
+	check(failures, "runway end", laying.hover_end(3000, 0), {"ok": true, "end": {"type": "free", "x": 3000.0, "y": 0.0, "elevation": 0.0}})
+	check(failures, "runway preview", laying.get_preview(), {
+		"controls": PackedFloat64Array([0, 0, 1500, 0, 3000, 0]), "reversed": false, "from": 0.0, "to": 0.0, "gradient": 0.0,
+		"start": {"type": "free", "x": 0.0, "y": 0.0, "elevation": 0.0},
+		"end": {"type": "free", "x": 3000.0, "y": 0.0, "elevation": 0.0},
+	})
+	var runway := laying.commit()
+	check(failures, "runway", runway, {"ok": true, "segment": 0, "start_joint": 0, "end_joint": 1, "x": 3000.0, "y": 0.0})
+	check(failures, "preview after a commit", laying.get_preview(), {})
+	widths[runway.segment] = 45.0
+
+	var branch: Dictionary = laying.hover_start(1500.4, 12).end
+	check(failures, "branch fields", branch.keys(), ["type", "x", "y", "elevation", "segment", "t"])
+	check(failures, "branch type", branch.type, "branchCurve")
+	check(failures, "branch place", absf(branch.x - 1500.4) < 0.01 and absf(branch.y) < 0.01, true)
+	laying.hover_end(1700, -300)
+	var preview := laying.get_preview()
+	check(failures, "branch in the preview", preview.start, branch)
+	var turnoff := laying.commit()
+	check(failures, "turnoff", turnoff.ok, true)
+	var controls: PackedFloat64Array = graph.get_segment(turnoff.segment).controls
+	check(failures, "turnoff as previewed", controls, preview.controls)
+	widths[turnoff.segment] = 23.0
+
+	var track_end: Dictionary = laying.hover_start(turnoff.x, turnoff.y).end
+	check(failures, "track end", track_end, {"type": "trackEnd", "x": 1700.0, "y": -300.0, "elevation": 0.0, "joint": turnoff.end_joint})
+	laying.hover_end(1750, -900)
+	var extension := laying.commit()
+	check(failures, "extension", extension.ok, true)
+	check(failures, "extension start", extension.start_joint, turnoff.end_joint)
+	widths[extension.segment] = 23.0
+
+	var second := lay(laying, 1400, -600, 2100, -600)
+	check(failures, "second taxiway", second.ok, true)
+	widths[second.segment] = 15.0
+	var crossings: Array[Dictionary] = graph.crossings(second.segment)
+	check(failures, "crossing count", crossings.size(), 1)
+	if crossings.size() == 1:
+		check(failures, "crossed taxiway", crossings[0].other, extension.segment)
+
+	var before := graph.segment_numbers().size()
+	check(failures, "curve start", laying.hover_start(1710, -450).end.type, "branchCurve")
+	check(failures, "curve end", laying.hover_end(1950, -600).end.type, "branchCurve")
+	var curve := laying.commit()
+	check(failures, "connecting curve", curve.ok, true)
+	check(failures, "segments after two splits", graph.segment_numbers().size(), before + 3)
+	widths[curve.segment] = 18.0
+
+	# By now the graph is short of unused numbers, so the second of these gives
+	# half of the runway the number of the whole.
+	var west := lay(laying, 700, 0, 850, 300)
+	widths[west.segment] = 30.0
+	var east := lay(laying, 2300, 0, 2450, 300)
+	widths[east.segment] = 30.0
+
+	# The halves that still cross. A crossing joins nothing.
+	var first_taxiway: int = graph.project(1735, -750).segment
+	var second_taxiway: int = graph.project(1500, -600).segment
+	var others := []
+	for crossing in graph.crossings(second_taxiway):
+		others.append(crossing.other)
+	check(failures, "crossing after the splits", others, [first_taxiway])
+
+	var track := TrackLayoutRust.new()
+	for n in graph.segment_numbers():
+		var samples := track.sample_centerline(graph.get_segment(n).controls, 5.0)
+		check(failures, "samples of segment %d" % n, samples.size() > 2, true)
+
+	var expected := {
+		graph.project(350, 0).segment: 45.0, graph.project(1100, 0).segment: 45.0,
+		graph.project(1900, 0).segment: 45.0, graph.project(2650, 0).segment: 45.0,
+		turnoff.segment: 23.0, graph.project(1705, -370).segment: 23.0, first_taxiway: 23.0,
+		second_taxiway: 15.0, graph.project(2050, -600).segment: 15.0,
+		curve.segment: 18.0, west.segment: 30.0, east.segment: 30.0,
+	}
+	check(failures, "every segment has its own point", expected.size(), graph.segment_numbers().size())
+	check(failures, "widths after the splits", widths, expected)
+	var splits := events.filter(func(event: Array): return event[0] == "split")
+	check(failures, "split count", splits.size(), 5)
+	check(failures, "a half reuses a number", splits.any(func(event: Array): return event[1] in [event[2], event[3]]), true)
+
+	var saved := graph.save_json()
+	var loaded := TrackGraphRust.new()
+	check(failures, "load airfield", loaded.load_json(saved), {"ok": true})
+	check(failures, "airfield joints", loaded.joint_numbers(), graph.joint_numbers())
+	check(failures, "airfield segments", loaded.segment_numbers(), graph.segment_numbers())
+	check(failures, "airfield saved again", JSON.parse_string(loaded.save_json()), JSON.parse_string(saved))
+
+	check(failures, "double commit", laying.commit(), refusal("incomplete"))
+	check(failures, "start and end on one joint", lay(laying, 0, 0, 5, 5), refusal("sameEnds"))
+	graph.set_segment_protected(first_taxiway, true)
+	check(failures, "branch off protected track", lay(laying, 1735, -750, 2000, -900), refusal("protectedSegment"))
+	check(failures, "airfield after refusals", graph.save_json(), saved)
+	laying.hover_start(350, 0)
+	laying.hover_end(500, 300)
+	graph.clear()
+	check(failures, "commit after a clear", laying.commit(), refusal("staleHover"))
+	check(failures, "nothing laid after a clear", graph.joint_numbers().size(), 0)
+	check(failures, "widths after a clear", widths, {})
+
+static func laying_refusals(failures: Array[String]) -> void:
+	var laying := TrackLayingRust.for_graph(TrackGraphRust.new())
+	check(failures, "end before a start", laying.hover_end(5, 5), refusal("incomplete"))
+	check(failures, "commit before a start", laying.commit(), refusal("incomplete"))
+	laying.hover_start(0, 0)
+	laying.hover_end(100, 0)
+	var preview := laying.get_preview()
+	Engine.print_error_messages = false
+	for bad: float in [NAN, INF, -INF, 1e300]:
+		check(failures, "start at %f" % bad, laying.hover_start(bad, 0), refusal("badValue"))
+		check(failures, "end at %f" % bad, laying.hover_end(0, bad), refusal("badValue"))
+	Engine.print_error_messages = true
+	check(failures, "preview after bad hovers", laying.get_preview(), preview)
+	laying.cancel()
+	check(failures, "preview after a cancel", laying.get_preview(), {})
+	check(failures, "commit after a cancel", laying.commit(), refusal("incomplete"))
+	laying.hover_start(0, 0)
+	laying.hover_end(0.005, 0)
+	check(failures, "gradient of a very short preview", laying.get_preview().gradient, null)
+
+static func laying_settings(failures: Array[String]) -> void:
+	var graph := line([0.0, 100.0])
+	var laying := TrackLayingRust.for_graph(graph)
+	var defaults := {"tension": 1.0, "straight_line": false, "gauge": GAUGE, "elevation": 0.0, "elevation_step": 1.0}
+	for property: String in defaults:
+		check(failures, "default " + property, laying.get(property), defaults[property])
+	var values := {"tension": 1.5, "straight_line": true, "gauge": 1.435, "elevation": 2.5, "elevation_step": 0.25}
+	for property: String in values:
+		laying.set(property, values[property])
+		check(failures, property, laying.get(property), values[property])
+	Engine.print_error_messages = false
+	for bad: float in [NAN, INF, -INF]:
+		for property: String in ["tension", "gauge", "elevation", "elevation_step"]:
+			laying.set(property, bad)
+	laying.gauge = 0
+	laying.elevation_step = 0
+	Engine.print_error_messages = true
+	for property: String in values:
+		check(failures, "%s after bad values" % property, laying.get(property), values[property])
+
+	check(failures, "wrong gauge", lay(laying, 100, 0, 200, 0), refusal("gaugeMismatch"))
+	laying.gauge = GAUGE
+	laying.hover_start(300, 0)
+	laying.hover_end(400, 0)
+	laying.raise()
+	var preview := laying.get_preview()
+	check(failures, "raised end", [preview.from, preview.to, preview.end.elevation], [2.5, 2.75, 2.75])
+	check(failures, "gradient", absf(preview.gradient - 0.25) < 1e-9, true)
+	laying.lower()
+	laying.lower()
+	check(failures, "lowered end", laying.get_preview().to, 2.25)
+	var laid := laying.commit()
+	check(failures, "laid heights", [graph.get_segment(laid.segment).from, graph.get_segment(laid.segment).to], [2.5, 2.25])
+
+	laying.straight_line = false
+	laying.elevation = 0
+	check(failures, "beside track", laying.hover_start(50, 1.2).end.type, "besideTrack")
+	laying.hover_start(50, 0)
+	laying.hover_end(80, 40)
+	preview = laying.get_preview()
+	laying.flip_start_tangent()
+	check(failures, "flipped start", laying.get_preview().controls != preview.controls, true)
+	laying.hover_start(80, 40)
+	laying.hover_end(50, 0)
+	preview = laying.get_preview()
+	check(failures, "reversed preview", preview.reversed, true)
+	laying.flip_end_tangent()
+	check(failures, "flipped end", laying.get_preview().controls != preview.controls, true)
+	laying.cancel()
+	# These flips stay until they are taken back.
+	laying.flip_start_tangent()
+	laying.flip_end_tangent()
+	check(failures, "extension along the line", lay(laying, 100, 0, 200, 0).ok, true)
+	check(failures, "branch joint", laying.hover_start(100, 0).end, {"type": "branchJoint", "x": 100.0, "y": 0.0, "elevation": 0.0, "joint": 1})
+
+	# The end of track that faces the start is reached the other way.
+	var gap := line([0.0, 100.0])
+	add_line(gap, [200.0, 300.0])
+	laying = TrackLayingRust.for_graph(gap)
+	check(failures, "to a facing track end", lay(laying, 100, 0, 200, 0), refusal("extendAngle"))
+	laying.hover_start(100, 0)
+	laying.hover_end(200, 0)
+	laying.flip_end_tangent()
+	check(failures, "to a facing track end, flipped", laying.commit().ok, true)
+
+static func laying_without_a_graph(failures: Array[String]) -> void:
+	for laying: TrackLayingRust in [TrackLayingRust.new(), TrackLayingRust.for_graph(null)]:
+		check(failures, "start without a graph", laying.hover_start(0, 0), refusal("noGraph"))
+		check(failures, "end without a graph", laying.hover_end(9, 0), refusal("noGraph"))
+		check(failures, "commit without a graph", laying.commit(), refusal("noGraph"))
+		check(failures, "preview without a graph", laying.get_preview(), {})
+		laying.raise()
+		laying.lower()
+		laying.flip_start_tangent()
+		laying.flip_end_tangent()
+		laying.cancel()
+
+static func laying_in_handlers(failures: Array[String]) -> void:
+	var graph := line([0.0, 100.0])
+	var laying := TrackLayingRust.for_graph(graph)
+	var weak: WeakRef = weakref(laying)
+	var replies := []
+	graph.segment_split.connect(func(_old: int, _first: int, _second: int, _joint: int, _t: float):
+		var tool: TrackLayingRust = weak.get_ref()
+		replies.append(tool.commit())
+		tool.hover_start(0, 500)
+		tool.hover_end(100, 500)
+		replies.append(tool.get_preview().is_empty())
+		tool.raise()
+		tool.cancel()
+		replies.append(tool.get_preview().is_empty())
+		tool.elevation = 0
+		replies.append(lay(tool, 0, 500, 100, 500).ok), CONNECT_ONE_SHOT)
+	var events := record(graph)
+	var laid := lay(laying, 50, 0, 80, 40)
+	check(failures, "commit with a busy handler", laid.ok, true)
+	check(failures, "laying in a handler", replies, [refusal("incomplete"), false, true, true])
+	check(failures, "events of laying in a handler", events.map(func(event: Array): return event[0]), ["split", "added", "added"])
+	check(failures, "own track comes first", events[1][1], laid.segment)
+
+	graph.clear()
+	add_line(graph, [0.0, 100.0])
+	events.clear()
+	var weak_graph: WeakRef = weakref(graph)
+	graph.segment_split.connect(func(_old: int, _first: int, _second: int, _joint: int, _t: float):
+		var tool: TrackLayingRust = weak.get_ref()
+		tool.hover_start(0, 900)
+		tool.hover_end(100, 900)
+		weak_graph.get_ref().clear(), CONNECT_ONE_SHOT)
+	check(failures, "commit with a clear in a handler", lay(laying, 50, 0, 80, 40).ok, true)
+	check(failures, "events of a clear in a commit", events.map(func(event: Array): return event[0]), ["split", "added", "replaced"])
+	check(failures, "graph after a clear in a commit", graph.segment_numbers().size(), 0)
+	check(failures, "commit of a hover from a handler", laying.commit().ok, true)
+
+	# The tool is dropped in the middle of its own commit.
+	var holder := [TrackLayingRust.for_graph(graph)]
+	var weak_tool: WeakRef = weakref(holder[0])
+	graph.segment_added.connect(func(_n: int): holder.clear(), CONNECT_ONE_SHOT)
+	holder[0].hover_start(0, 1200)
+	holder[0].hover_end(100, 1200)
+	var commit := Callable(holder[0], "commit")
+	check(failures, "commit that loses the tool", commit.call().ok, true)
+	check(failures, "lost tool is freed", weak_tool.get_ref() == null, true)
