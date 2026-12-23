@@ -164,15 +164,19 @@ impl TrackGraph {
 /// The style as segments laid from now on store it: a bed has a width of at
 /// least 1 m, no bed has none, and the line style holds only what the web knows.
 pub fn normalize_style(style: SegmentStyle) -> SegmentStyle {
-    let bed_width = style.bed.then(|| {
-        let width = style.bed_width.filter(|width| width.is_finite());
-        width.map_or(DEFAULT_BED_WIDTH, |width| width.max(1.0))
-    });
     SegmentStyle {
-        bed_width,
+        bed_width: laid_bed_width(&style),
         line_style: style.line_style.and_then(normalize_line_style),
         ..style
     }
+}
+
+/// The bed width that `normalize_style` gives, without copying the style.
+pub(crate) fn laid_bed_width(style: &SegmentStyle) -> Option<f64> {
+    style.bed.then(|| {
+        let width = style.bed_width.filter(|width| width.is_finite());
+        width.map_or(DEFAULT_BED_WIDTH, |width| width.max(1.0))
+    })
 }
 
 fn normalize_line_style(style: LineStyle) -> Option<LineStyle> {
@@ -1004,6 +1008,41 @@ mod tests {
         for segment in graph.segment_numbers() {
             let _ = graph.remove_segment(segment, FREE);
         }
+    }
+
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "timed in release builds")]
+    fn vast_overlapping_segments_do_not_stall() {
+        let length = 1e9;
+        let mut data = valid();
+        data["joints"][1]["position"]["x"] = json!(length);
+        data["segments"][0]["controlPoints"][1]["x"] = json!(length / 2.0);
+        data["segments"][0]["controlPoints"][2]["x"] = json!(length);
+        for n in 0..2 {
+            let mut joint = data["joints"][n].clone();
+            joint["jointNumber"] = json!(n + 2);
+            joint["connections"] = json!([[3 - n, 1]]);
+            data["joints"].as_array_mut().unwrap().push(joint);
+        }
+        let mut second = data["segments"][0].clone();
+        second["segmentNumber"] = json!(1);
+        second["t0Joint"] = json!(2);
+        second["t1Joint"] = json!(3);
+        data["segments"].as_array_mut().unwrap().push(second);
+        let mut graph = loaded(&data);
+
+        let began = std::time::Instant::now();
+        graph.crossings(0);
+        assert!(began.elapsed().as_secs_f64() < 2.0, "{:?}", began.elapsed());
+
+        // Sloped, so that laying compares it with both.
+        let a = graph.create_joint([0., 0.], [1., 0.], 0.0).unwrap();
+        let b = graph.create_joint([length, 0.], [1., 0.], 10.0).unwrap();
+        let began = std::time::Instant::now();
+        graph
+            .connect_joints(a, b, &[[length / 2.0, 0.]], GAUGE)
+            .unwrap();
+        assert!(began.elapsed().as_secs_f64() < 4.0, "{:?}", began.elapsed());
     }
 
     #[test]

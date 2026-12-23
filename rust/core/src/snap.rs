@@ -3,8 +3,8 @@
 //! trackcurve-manager.ts.
 
 use crate::{
-    angle_between, graph::JOINT_REACH, norm, unit, Bounds, Curve, Point, Refusal, Segment,
-    TrackGraph,
+    angle_between, graph::JOINT_REACH, norm, save::laid_bed_width, unit, Bounds, Curve, Point,
+    Refusal, Segment, TrackGraph,
 };
 
 /// The search for snaps reaches at least this far, as TypeScript's does.
@@ -121,8 +121,7 @@ impl TrackGraph {
 
     /// From the centre of `segment` to the centre of a new track beside it.
     fn edge_offset(&self, segment: &Segment) -> f64 {
-        let style = &self.new_segment_style;
-        let new_width = style.bed_width.filter(|_| style.bed);
+        let new_width = laid_bed_width(&self.new_segment_style);
         let width = segment.style.bed_width.unwrap_or(segment.gauge);
         width / 2.0 + new_width.unwrap_or(segment.gauge) / 2.0
     }
@@ -493,6 +492,18 @@ mod tests {
             graph.projection_buffer = buffer;
             edge_hit(&graph, [-0.9, 0.]);
             assert_eq!(joint_hit(&graph, [-0.5, 0.]), 0);
+        }
+    }
+
+    #[test]
+    fn edge_offset_uses_the_width_that_would_be_laid() {
+        let mut graph = TrackGraph::new();
+        line(&mut graph, [0., 0.], [100., 0.]);
+        graph.new_segment_style.bed = true;
+        for (width, expected) in [(Some(f64::NAN), 3.0), (None, 3.0), (Some(0.2), 1.0)] {
+            graph.new_segment_style.bed_width = width;
+            let found = edge_hit(&graph, [50., 1.0]);
+            close(found.point[1], (GAUGE + expected) / 2.0);
         }
     }
 

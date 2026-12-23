@@ -7,6 +7,11 @@ use std::collections::VecDeque;
 /// Curves shorter than this are not subdivided further when intersecting.
 const INTERSECTION_SIZE: f64 = 0.5;
 const INTERSECTION_DUPLICATE_T: f64 = 0.01;
+/// The most pairs of pieces one search compares, so that a curve from a damaged
+/// save can't stall it or use up memory. 30 km of overlapping track needs about
+/// a million, the worst shape of that length two million; 2^21 pairs take about
+/// a second in a release build and queue under 200 MB.
+const MAX_INTERSECTION_PAIRS: usize = 1 << 21;
 const PROJECTION_SAMPLES: usize = 500;
 const PROJECTION_PRECISION: f64 = 0.0005;
 
@@ -232,7 +237,8 @@ impl Curve {
 
     /// Where the curves meet, as `(self t, other t)` sorted by the first.
     /// Approximate to about half a metre, by halving both curves until they
-    /// are that small or their bounds part.
+    /// are that small or their bounds part. Past `MAX_INTERSECTION_PAIRS` it
+    /// gives only the meetings found by then.
     pub fn intersections(&self, other: &Curve) -> Vec<(f64, f64)> {
         // Each entry is a piece of a curve with the range of t it covers.
         let halves = |(curve, from, to): &(Curve, f64, f64)| {
@@ -242,6 +248,9 @@ impl Curve {
         };
         let mut pairs = VecDeque::from([((self.clone(), 0.0, 1.0), (other.clone(), 0.0, 1.0))]);
         let mut hits: Vec<(f64, f64)> = Vec::new();
+        // Pairs queued in all. One past the cap would never be compared, so it
+        // isn't queued, which also bounds the queue.
+        let mut queued = 1;
         while let Some((a, b)) = pairs.pop_front() {
             if a.0.length() < INTERSECTION_SIZE && b.0.length() < INTERSECTION_SIZE {
                 hits.push(((a.1 + a.2) * 0.5, (b.1 + b.2) * 0.5));
@@ -249,7 +258,10 @@ impl Curve {
                 let others = halves(&b);
                 for first in halves(&a) {
                     for second in &others {
-                        pairs.push_back((first.clone(), second.clone()));
+                        if queued < MAX_INTERSECTION_PAIRS {
+                            pairs.push_back((first.clone(), second.clone()));
+                            queued += 1;
+                        }
                     }
                 }
             }
@@ -411,6 +423,21 @@ mod tests {
             let found = c.project([on[0] - d[1] * 0.5, on[1] + d[0] * 0.5]);
             assert!(norm([found.point[0] - on[0], found.point[1] - on[1]]) < 1e-3);
             assert_eq!(found.point, c.at(found.t));
+        }
+    }
+
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "timed in release builds")]
+    fn the_work_cap_leaves_30_km_of_overlapping_track_whole() {
+        let line = |points: &[Point]| Curve::new(points).unwrap();
+        let straight = line(&[[0., 0.], [15_000., 0.], [30_000., 0.]]);
+        // The dearest shape found: out and back, so every piece meets two.
+        let folded = line(&[[0., 0.], [30_000., 0.], [0., 0.]]);
+        // Cut off early, the search would have nothing from the far end.
+        for curve in [straight, folded] {
+            let hits = curve.intersections(&curve);
+            assert!(hits.first().unwrap().0 < 0.01);
+            assert!(hits.last().unwrap().0 > 0.99);
         }
     }
 
