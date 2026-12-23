@@ -4,7 +4,7 @@
 use crate::{evaluate, norm, quadrature, valid_coord, Point, Result};
 use std::collections::VecDeque;
 
-/// Curves shorter than this are not subdivided further when intersecting.
+/// Intersecting stops halving a pair of pieces once both are shorter than this.
 const INTERSECTION_SIZE: f64 = 0.5;
 const INTERSECTION_DUPLICATE_T: f64 = 0.01;
 /// The most pairs of pieces one search compares, so that a curve from a damaged
@@ -291,9 +291,12 @@ impl Curve {
         kept
     }
 
-    /// The nearest point of the curve to `p`, to within 1 mm along the curve.
-    /// TypeScript's refinement often stops early, so this one differs on
-    /// purpose: the error there grows with the length of the curve.
+    /// The nearest point of the curve to `p`: the best of evenly spaced
+    /// samples, refined to within 1 mm along the curve. Only the neighbourhood
+    /// of that sample is refined, so where two parts of a curve are about as
+    /// near, this can be the slightly farther one. TypeScript's refinement often
+    /// stops early, so this one differs on purpose: the error there grows with
+    /// the length of the curve.
     pub fn project(&self, p: Point) -> Projection {
         let mut best = (f64::INFINITY, 0.0);
         let mut distance = |t: f64| {

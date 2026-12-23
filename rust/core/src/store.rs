@@ -66,7 +66,7 @@ impl<T> Store<T> {
         let result = entries.into_iter().try_for_each(|(n, value)| {
             // Checked before growing, so a hostile file can't ask for gigabytes.
             if n > MAX_NUMBER {
-                return Err("number is above 1000000");
+                return Err("number is too large");
             }
             while n as usize >= self.places.len() {
                 self.double();

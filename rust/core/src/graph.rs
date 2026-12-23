@@ -156,10 +156,12 @@ struct Revised<T> {
 pub struct TrackGraph {
     /// Style given to segments laid from now on.
     pub new_segment_style: SegmentStyle,
-    /// Metres added to the reach of snapping beside track.
+    /// Metres added to the reach of snapping beside track. A negative value or
+    /// NaN counts as 0.
     pub projection_buffer: f64,
     /// Reach of snapping to joints and curves in metres, in place of the
-    /// one that follows from the gauge and bed width.
+    /// one that follows from the gauge and bed width. A value that isn't a
+    /// finite number above 0 counts as unset.
     pub snap_distance: Option<f64>,
     joints: Store<Revised<Joint>>,
     segments: Store<Revised<Segment>>,

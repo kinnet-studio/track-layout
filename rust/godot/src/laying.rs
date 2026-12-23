@@ -7,8 +7,10 @@ use track_layout_core::{End, LayingSession, Refusal};
 /// Positions, heights and gauges are in metres.
 ///
 /// Make it with `for_graph`. Without a graph, hovers and commits are refused as
-/// `noGraph`. The settings last from one piece of track to the next. One that
-/// is given a value it can't have logs an error and stays as it was.
+/// `noGraph`. The settings last from one piece of track to the next. A tension
+/// out of range is clamped to 0.1 to 3, and an elevation to -200 to 200. A
+/// non-finite number, or a gauge or step that is too small, logs an error and
+/// leaves the setting as it was.
 #[derive(GodotClass)]
 #[class(init, base=RefCounted)]
 pub struct TrackLayingRust {

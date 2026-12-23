@@ -280,6 +280,8 @@ static func lay(laying: TrackLayingRust, from_x: float, from_y: float, to_x: flo
 static func pavement_widths(graph: TrackGraphRust) -> Dictionary:
 	var widths := {}
 	graph.segment_split.connect(func(old: int, first: int, second: int, _joint: int, _t: float):
+		if not widths.has(old):
+			return
 		# A half can have the old number, so take the width out first.
 		var width: float = widths[old]
 		widths.erase(old)
