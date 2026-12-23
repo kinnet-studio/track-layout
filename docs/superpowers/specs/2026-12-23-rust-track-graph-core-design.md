@@ -86,14 +86,14 @@ Rules worth stating, since they shape what an app can do. The laying tool enforc
 2. **Search reach.** Snapping looks for segments within a fixed 10 m, which cuts off wide track beds. The Rust core looks as far as the widest possible snap.
 3. **Optional snap distance.** Reach is half a gauge or bed width today, which is tiny on a map kilometres across. An app can set one distance in metres that joint and curve hits use instead. Unset, the present rules apply. Edge snapping is considered only beyond that distance.
 4. **Refusals say why.** Where TypeScript warns on the console and returns `null` or `false`, the core returns a named reason. Laying keeps the existing `CurveRefusal` names.
-5. **Splitting needs `0 < t < 1`.** TypeScript accepts the ends and makes a zero-length segment; the core refuses.
+5. **Splitting needs `0 < t < 1`.** TypeScript accepts the ends and makes a zero-length segment; the core refuses, and also refuses a split point within 1 mm of either end.
 6. **Loading is all or nothing.** The core validates first. Bad data is refused with the validator's message and the current graph is untouched.
 
 7. **An existing joint keeps its real height.** TypeScript gives a joint you lay from or to the tool's current height, so with a joint at 5 m and the tool at 0 m the preview shows level track, and a 5 m slope is laid. It also refuses a level branch between a 5 m segment and a 5 m joint. The core uses the joint's own height in the preview, the checks and the result. The rule that a branch can't change height stays, and still gives `slopedBranch`.
 8. **No loops or zero-length track.** TypeScript accepts a segment from a joint back to itself, or between two ends at the same point. A longer snap distance makes that an easy slip, so both laying and `connect_joints` refuse it, with the new reason `sameEnds`.
 9. **A refusal changes nothing.** TypeScript can split the start segment and then fail to join the end. The core checks everything first. If the graph changed after a hover so that its joint or segment is gone or different, the lay is refused as `staleHover`, even if the number has been reused.
 
-10. **A curve snap reports its own segment's height.** When several segments are within reach, TypeScript returns the nearest one but keeps the height of the first it looked at. The core returns the nearest segment's height.
+10. **A snap to a curve or its edge reports that segment's own height.** When several segments are within reach, TypeScript returns the nearest one but keeps the height of the first it looked at. The core returns the nearest segment's height.
 
 Known oddity, kept as it is: when laying, `connectJoints` and the preview pass _joint_ numbers where _segment_ numbers are meant, when they exclude neighbours from the crossing check. It affects only `splits` on sloped track. Fixing it changes saved output, so it is a separate change after stage 2.
 
