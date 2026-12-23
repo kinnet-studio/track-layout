@@ -9,7 +9,7 @@ use crate::{aligned, norm, unit, valid_coord, Curve, Point, SpatialIndex, Store}
 /// Joints this close, in metres, are the same place.
 const SAME_PLACE: f64 = 0.001;
 /// How far from its joint, along each axis, a segment's end may lie.
-const JOINT_REACH: f64 = 0.5;
+pub(crate) const JOINT_REACH: f64 = 0.5;
 /// Heights run from minus this to this, in metres.
 const HEIGHT_LIMIT: f64 = 200.0;
 const INITIAL_CAPACITY: u32 = 10;
@@ -162,7 +162,7 @@ pub struct TrackGraph {
     pub snap_distance: Option<f64>,
     joints: Store<Revised<Joint>>,
     segments: Store<Revised<Segment>>,
-    index: SpatialIndex,
+    pub(crate) index: SpatialIndex,
     changes: Vec<Change>,
     last_revision: u64,
 }
@@ -197,10 +197,6 @@ fn add(set: &mut Vec<u32>, n: u32) {
     if !set.contains(&n) {
         set.push(n);
     }
-}
-
-fn near(a: Point, b: Point) -> bool {
-    (0..2).all(|i| a[i] >= b[i] - JOINT_REACH && a[i] <= b[i] + JOINT_REACH)
 }
 
 impl Joint {
@@ -579,12 +575,10 @@ impl TrackGraph {
         let curve = &segment.curve;
         let ends = [(segment.start, curve.at(0.0)), (segment.end, curve.at(1.0))];
         // Track at the same joints only touches this segment there. The
-        // segment itself is left out by the same test.
-        let splits = self.compute_splits(curve, from, to, |_, other| {
-            ends.iter().any(|&(joint, at)| {
-                (other.start == joint && near(other.curve.at(0.0), at))
-                    || (other.end == joint && near(other.curve.at(1.0), at))
-            })
+        // segment itself is among them.
+        let neighbours = ends.map(|(joint, at)| self.segments_at_joint(joint, at));
+        let splits = self.compute_splits(curve, from, to, |n, _| {
+            neighbours.iter().any(|at_joint| at_joint.contains(&n))
         });
         let bounds = curve.bounds();
 

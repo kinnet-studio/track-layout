@@ -2,6 +2,7 @@
 mod curve;
 mod graph;
 mod quadrature;
+mod snap;
 mod spatial;
 mod store;
 mod turnout;
@@ -10,6 +11,7 @@ pub use curve::{Bounds, Curve, Projection};
 pub use graph::{
     Change, Entity, Joint, LineStyle, Protected, Refusal, Segment, SegmentStyle, TrackGraph,
 };
+pub use snap::{Crossing, Hit, OnSegment};
 pub use spatial::SpatialIndex;
 pub use store::{Store, MAX_NUMBER};
 pub use turnout::sample_turnout;
