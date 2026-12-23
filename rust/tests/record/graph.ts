@@ -11,7 +11,11 @@ const LONGEST = 100;
 /** Above the largest error of TypeScript's projection at that length. */
 const PROJECTION_MARGIN = 0.1;
 
+/** Tolerances for single values, by their path in the step. */
+export type Slack = Record<string, number>;
+
 type Step = {
+    slack?: Slack;
     op: string;
     args: unknown[];
     result: { ok: unknown } | { refused: true; reason?: string };
@@ -20,10 +24,44 @@ type Step = {
 };
 
 /** How many pointers were recorded, and why others were left out. */
-export const pointers = { recorded: 0, tooClose: 0, otherHeight: 0 };
+export const pointers = {
+    recorded: 0,
+    tooClose: 0,
+    disagreed: 0,
+    otherHeight: 0,
+};
+
+/**
+ * How far a tangent or curvature read at TypeScript's `t` may be from the one
+ * at the true nearest point: as much as they change over `margin` metres of
+ * curve either side.
+ */
+export function slackAt(
+    curve: BCurve,
+    t: number,
+    margin: number,
+    unit: boolean
+): { tangent: [number, number]; curvature: number } {
+    const tangent = (u: number): XY => {
+        const [x, y] = xy(curve.derivative(u));
+        const length = unit ? Math.hypot(x, y) || 1 : 1;
+        return [x / length, y / length];
+    };
+    const speed = Math.hypot(...xy(curve.derivative(t)));
+    const reach = margin / speed;
+    const near = [-1, -0.5, 0.5, 1].map(k =>
+        Math.min(1, Math.max(0, t + k * reach))
+    );
+    const most = (of: (u: number) => number) =>
+        1e-9 + Math.max(...near.map(u => Math.abs(of(u) - of(t))));
+    return {
+        tangent: [most(u => tangent(u)[0]), most(u => tangent(u)[1])],
+        curvature: most(u => curve.curvature(u)),
+    };
+}
 
 /** The nearest `t`, far more finely than TypeScript's own projection. */
-function nearestT(curve: BCurve, p: XY): number {
+export function nearestT(curve: BCurve, p: XY): number {
     const at = (t: number) => apart(p, xy(curve.get(t)));
     let best = 0;
     for (let i = 1; i <= 1000; i++) {
@@ -45,7 +83,7 @@ function nearestT(curve: BCurve, p: XY): number {
 export class Session {
     graph!: TrackGraph;
     readonly steps: Step[] = [];
-    private events: unknown[] = [];
+    protected events: unknown[] = [];
     private protectedSegments = new Set<number>();
     private style: Partial<SegmentStyle> = {};
     private buffer = 0.5;
@@ -69,7 +107,12 @@ export class Session {
         this.graph = graph;
     }
 
-    private note(op: string, args: unknown[], result: Step['result']): void {
+    protected note(
+        op: string,
+        args: unknown[],
+        result: Step['result'],
+        slack?: Slack
+    ): void {
         const events = this.events;
         this.events = [];
         this.steps.push(
@@ -79,15 +122,21 @@ export class Session {
                 result,
                 events,
                 state: this.graph.serialize(),
+                slack,
             })
         );
     }
 
-    private done(op: string, args: unknown[], value: unknown = null): void {
-        this.note(op, args, { ok: value });
+    protected done(
+        op: string,
+        args: unknown[],
+        value: unknown = null,
+        slack?: Slack
+    ): void {
+        this.note(op, args, { ok: value }, slack);
     }
 
-    private refused(op: string, args: unknown[], reason?: string): void {
+    protected refused(op: string, args: unknown[], reason?: string): void {
         this.note(op, args, { refused: true, reason });
     }
 
@@ -230,6 +279,7 @@ export class Session {
     project(p: XY): void {
         const result = this.graph.project(point(p));
         let hit: unknown = null;
+        let slack: Slack | undefined;
         if (result.hit && result.hitType === 'joint') {
             hit = {
                 type: 'joint',
@@ -246,14 +296,23 @@ export class Session {
                 pointers.tooClose++;
                 return;
             }
+            const kind = found?.hitType ?? null;
+            const wanted = expected?.type ?? null;
             if (
-                (found?.hitType ?? null) !== (expected?.type ?? null) ||
-                (found !== null &&
-                    (found.curve !== expected!.number ||
-                        apart(xy(found.projectionPoint), expected!.point) >
-                            0.08))
+                kind !== wanted ||
+                (found !== null && found.curve !== expected!.number)
             ) {
-                pointers.tooClose++;
+                throw new Error(
+                    `${this.name}: at ${p} TypeScript found ${kind} ` +
+                        `${found?.curve}, the recorder ${wanted} ` +
+                        `${expected?.number}`
+                );
+            }
+            if (
+                found !== null &&
+                apart(xy(found.projectionPoint), expected!.point) > 0.08
+            ) {
+                pointers.disagreed++;
                 return;
             }
             if (found !== null) {
@@ -273,11 +332,28 @@ export class Session {
                     point: xy(found.projectionPoint),
                     elevation,
                     sloped: curveIsSloped,
+                    t: found.atT,
+                    tangent: xy(found.tangent),
+                    curvature: found.curvature,
+                };
+                const { curve } = this.segment(found.curve)!;
+                const speed = Math.hypot(...xy(curve.derivative(found.atT)));
+                const near = slackAt(
+                    curve,
+                    found.atT,
+                    PROJECTION_MARGIN,
+                    found.hitType === 'edge'
+                );
+                slack = {
+                    'result.ok.t': PROJECTION_MARGIN / speed,
+                    'result.ok.tangent[0]': near.tangent[0],
+                    'result.ok.tangent[1]': near.tangent[1],
+                    'result.ok.curvature': near.curvature,
                 };
             }
         }
         pointers.recorded++;
-        this.done('project', [p], hit);
+        this.done('project', [p], hit, slack);
     }
 
     /**

@@ -1,5 +1,6 @@
 import { makeCurves, makePairs, recordStorage } from './record/curves.js';
 import { pointers, recordSessions } from './record/graph.js';
+import { recordLaying } from './record/laying.js';
 import { records, seeded } from './record/shared.js';
 
 /** Records what the TypeScript code does, for the Rust tests to replay. */
@@ -41,8 +42,26 @@ export async function recordAll(): Promise<void> {
         pointers.recorded,
         'pointers, leaving out',
         pointers.tooClose,
-        'too close to call and',
+        'too close to call,',
+        pointers.disagreed,
+        'where TypeScript is further off and',
         pointers.otherHeight,
         'with another height (D10)'
+    );
+    const laying = recordLaying();
+    await Bun.write(
+        new URL('laying-sessions.json', records),
+        JSON.stringify(laying.sessions)
+    );
+    console.log(
+        'Recorded',
+        laying.sessions.length,
+        'laying sessions with',
+        laying.sessions.reduce((n, s) => n + s.steps.length, 0),
+        'steps and',
+        laying.commits,
+        'commits, of which',
+        laying.laid,
+        'laid'
     );
 }

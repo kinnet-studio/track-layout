@@ -1,9 +1,10 @@
 //! Replays what the TypeScript code did, as recorded by rust/tests/record.ts.
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use track_layout_core::{
-    Bounds, Change, Curve, Hit, LineStyle, Point, SegmentStyle, SpatialIndex, Store, TrackGraph,
+    Bounds, Change, Curve, End, Hit, LayingSession, LineStyle, OnSegment, Point, SegmentStyle,
+    SpatialIndex, Store, TrackGraph,
 };
 
 #[derive(Deserialize)]
@@ -203,6 +204,10 @@ struct Session {
 /// `result`, `events` and `state` are what TypeScript gave.
 #[derive(Deserialize)]
 struct Step {
+    /// Tolerances the recorder worked out for single values, by path: how far
+    /// TypeScript's sampled projection can put `t`, a tangent or a curvature.
+    #[serde(default)]
+    slack: HashMap<String, f64>,
     op: String,
     args: Vec<Value>,
     result: Value,
@@ -273,11 +278,86 @@ fn hit(hit: Hit) -> Value {
         "point": on.point,
         "elevation": on.elevation,
         "sloped": on.sloped,
+        "t": on.t,
+        "tangent": on.tangent,
+        "curvature": on.curvature,
+    })
+}
+
+fn hovered(end: &End) -> Value {
+    let on_segment = |kind: &str, on: OnSegment, elevation: f64| {
+        json!({
+            "type": kind,
+            "point": on.point,
+            "elevation": elevation,
+            "segment": on.segment,
+            "t": on.t,
+            "tangent": on.tangent,
+            "curvature": on.curvature,
+            "sloped": on.sloped,
+        })
+    };
+    let at_joint = |kind: &str, joint: u32, tangent: Point, curvature: f64| {
+        json!({
+            "type": kind,
+            "point": end.point(),
+            "elevation": end.elevation(),
+            "joint": joint,
+            "tangent": tangent,
+            "curvature": curvature,
+        })
+    };
+    match *end {
+        End::Free { point, elevation } => {
+            json!({ "type": "new", "point": point, "elevation": elevation })
+        }
+        End::BesideTrack { on, elevation } => on_segment("contrained", on, elevation),
+        End::BranchCurve(on) => on_segment("branchCurve", on, on.elevation),
+        End::TrackEnd {
+            joint,
+            tangent,
+            curvature,
+            ..
+        } => at_joint("extendingTrack", joint, tangent, curvature),
+        End::BranchJoint {
+            joint,
+            tangent,
+            curvature,
+            ..
+        } => at_joint("branchJoint", joint, tangent, curvature),
+    }
+}
+
+/// What the drawing tool holds.
+fn held(laying: &LayingSession) -> Value {
+    let preview = laying.preview().map(|preview| {
+        json!({
+            "controls": preview.controls,
+            "reversed": preview.reversed,
+            "from": preview.from,
+            "to": preview.to,
+            "gradient": preview.gradient,
+        })
+    });
+    json!({
+        "start": laying.start().map(hovered),
+        "end": laying.end().map(hovered),
+        "preview": preview,
+        "tension": laying.tension(),
+        "straightLine": laying.straight_line(),
+        "gauge": laying.gauge(),
+        "elevation": laying.elevation(),
+        "elevationStep": laying.elevation_step(),
     })
 }
 
 /// Makes one recorded call on the core and gives its result.
-fn apply(graph: &mut TrackGraph, protected: &mut HashSet<u32>, step: &Step) -> Value {
+fn apply(
+    graph: &mut TrackGraph,
+    laying: &mut LayingSession,
+    protected: &mut HashSet<u32>,
+    step: &Step,
+) -> Value {
     let args = &step.args;
     let is_protected = |n| protected.contains(&n);
     let result = match step.op.as_str() {
@@ -333,6 +413,50 @@ fn apply(graph: &mut TrackGraph, protected: &mut HashSet<u32>, step: &Step) -> V
             .iter()
             .map(|c| json!([c.other, c.t, c.other_t]))
             .collect()),
+        "hover_start" => laying
+            .hover_start(graph, point(&args[0]))
+            .map(|()| held(laying)),
+        "hover_end" => laying
+            .hover_end(graph, point(&args[0]))
+            .map(|()| held(laying)),
+        "commit" => laying.commit(graph, &is_protected).map(|laid| {
+            json!({
+                "segment": laid.segment,
+                "startJoint": laid.start_joint,
+                "endJoint": laid.end_joint,
+                "endPoint": laid.end_point,
+            })
+        }),
+        "cancel" => {
+            laying.cancel();
+            Ok(held(laying))
+        }
+        "set_tension" => laying.set_tension(float(&args[0])).map(|()| held(laying)),
+        "set_straight_line" => {
+            laying.set_straight_line(args[0].as_bool().unwrap());
+            Ok(held(laying))
+        }
+        "flip_start_tangent" => {
+            laying.flip_start_tangent();
+            Ok(held(laying))
+        }
+        "flip_end_tangent" => {
+            laying.flip_end_tangent();
+            Ok(held(laying))
+        }
+        "set_gauge" => laying.set_gauge(float(&args[0])).map(|()| held(laying)),
+        "set_elevation" => laying.set_elevation(float(&args[0])).map(|()| held(laying)),
+        "set_elevation_step" => laying
+            .set_elevation_step(float(&args[0]))
+            .map(|()| held(laying)),
+        "raise" => {
+            laying.raise();
+            Ok(held(laying))
+        }
+        "lower" => {
+            laying.lower();
+            Ok(held(laying))
+        }
         op => panic!("unknown operation {op}"),
     };
     match result {
@@ -407,15 +531,18 @@ fn difference(
 /// Runs a session on the core, comparing each step, and gives the graph.
 fn replay(session: &Session) -> TrackGraph {
     let mut graph = TrackGraph::new();
+    let mut laying = LayingSession::new();
     let mut protected = HashSet::new();
     for (i, step) in session.steps.iter().enumerate() {
-        let result = apply(&mut graph, &mut protected, step);
+        let result = apply(&mut graph, &mut laying, &mut protected, step);
         let state: Value = serde_json::from_str(&graph.to_json()).unwrap();
         let tolerance = |path: &str| {
             let snapped = step.op == "project"
                 && step.result["ok"]["type"] != "joint"
                 && (path.contains(".point") || path.ends_with(".elevation"));
-            if snapped {
+            if let Some(&slack) = step.slack.get(path) {
+                slack
+            } else if snapped {
                 SNAP_TOLERANCE
             } else {
                 session.tolerance
@@ -443,6 +570,15 @@ fn replay(session: &Session) -> TrackGraph {
 fn graph_sessions_match_typescript() {
     let sessions: Vec<Session> = load("graph-sessions.json");
     assert!(sessions.len() > 300);
+    for session in &sessions {
+        replay(session);
+    }
+}
+
+#[test]
+fn laying_sessions_match_typescript() {
+    let sessions: Vec<Session> = load("laying-sessions.json");
+    assert!(sessions.len() > 700);
     for session in &sessions {
         replay(session);
     }

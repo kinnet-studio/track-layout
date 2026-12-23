@@ -14,7 +14,9 @@ const CENTIMETRE: f64 = 0.01;
 /// Gauges this close, in metres, are the same.
 const SAME_GAUGE: f64 = 1e-6;
 
-/// The curve that a commit would lay.
+/// The curve drawn before a commit. The commit lays it, except that in
+/// straight-line mode this stops on the start's tangent even when the end has
+/// snapped, while the commit runs on to the snapped point, as in TypeScript.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Preview {
     pub controls: Vec<Point>,
