@@ -77,10 +77,13 @@ impl LayingSession {
         }
     }
 
-    /// Puts the start at `p`, or on what is under it. An end hovered before
-    /// stays, and so does its preview until something redraws it.
+    /// Puts the start at `p`, or on what is under it, and drops the end and
+    /// preview. TypeScript keeps them, and could lay the old curve from the new
+    /// start.
     pub fn hover_start(&mut self, graph: &TrackGraph, p: Point) -> Result<(), Refusal> {
-        self.start = Some(self.hover(graph, p)?);
+        let start = self.hover(graph, p)?;
+        self.cancel();
+        self.start = Some(start);
         Ok(())
     }
 
@@ -780,6 +783,16 @@ mod tests {
         // There is no end before there is a start.
         session.hover_end(&graph, [0., 0.]).unwrap();
         assert!(session.end().is_none());
+        refuses(&mut session, &mut graph, FREE, Refusal::Incomplete);
+    }
+
+    #[test]
+    fn a_new_start_drops_the_old_end() {
+        let (mut graph, mut session) = straight_track();
+        hover(&mut session, &graph, [0., 50.], [80., 90.]);
+        session.hover_start(&graph, [100., 0.]).unwrap();
+        assert!(matches!(session.start(), Some(End::TrackEnd { .. })));
+        assert!(session.end().is_none() && session.preview().is_none());
         refuses(&mut session, &mut graph, FREE, Refusal::Incomplete);
     }
 
