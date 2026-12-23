@@ -71,6 +71,17 @@ func verify() -> void:
 				quit(1)
 				return
 		count += a.size() + b.size()
+	for name in ["TrackGraphRust", "TrackLayingRust"]:
+		if not ClassDB.class_exists(name):
+			push_error(name + " not registered")
+			quit(1)
+			return
+	var graph_failures: Array[String] = load("res://graph_smoke.gd").run()
+	for failure in graph_failures:
+		push_error(failure)
+	if not graph_failures.is_empty():
+		quit(1)
+		return
 	# A native-call benchmark; not a TypeScript speedup claim.
 	var start := Time.get_ticks_usec()
 	var checksum := 0

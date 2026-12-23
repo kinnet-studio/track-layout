@@ -1,8 +1,12 @@
 [package]
 name = "track-layout-core"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 publish = false
 
 [lib]
 path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }

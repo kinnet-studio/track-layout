@@ -37,7 +37,14 @@ jobs:
             - name: Reference fixtures from current TypeScript
               run: bun rust/tests/generate.ts
             - name: Test Rust core
-              run: cargo +stable test --manifest-path rust/Cargo.toml -p track-layout-core
+              run: cargo +stable test --locked --manifest-path rust/Cargo.toml -p track-layout-core
+            # The timed tests are skipped in debug builds.
+            - name: Test Rust core in release
+              run: cargo +stable test --locked --release --manifest-path rust/Cargo.toml -p track-layout-core
+            - name: Saves written by Rust open in TypeScript
+              run: |
+                  cargo +stable test --locked --release --manifest-path rust/Cargo.toml -p track-layout-core --test replay write_saves -- --ignored --exact
+                  bun rust/tests/check-saves.ts
             - name: Build WASM
               run: |
                   rustup target add --toolchain stable wasm32-unknown-unknown
@@ -49,7 +56,7 @@ jobs:
                   else
                     cargo +stable install wasm-pack --version 0.13.1 --locked
                   fi
-                  RUSTUP_TOOLCHAIN=stable wasm-pack build rust/wasm --target nodejs --release --no-opt --out-dir pkg
+                  RUSTUP_TOOLCHAIN=stable wasm-pack build rust/wasm --target nodejs --release --no-opt --out-dir pkg -- --locked
             - name: Node parity and benchmark
               run: |
                   mkdir -p rust/browser-dist rust/bench-results
@@ -58,7 +65,7 @@ jobs:
                   node rust/tests/node-run.mjs
             - name: Browser WASM build and install browser engines
               run: |
-                  RUSTUP_TOOLCHAIN=stable wasm-pack build rust/wasm --target web --release --no-opt --out-dir pkg-web
+                  RUSTUP_TOOLCHAIN=stable wasm-pack build rust/wasm --target web --release --no-opt --out-dir pkg-web -- --locked
                   cp -r rust/wasm/pkg-web rust/browser-dist/
                   cp rust/godot-demo/fixtures.json rust/browser-dist/
                   cp rust/tests/index.html rust/browser-dist/
@@ -85,9 +92,11 @@ jobs:
             - run: bun rust/tests/generate.ts
             - name: Build native extension
               run: |
-                  cargo +stable build --release --manifest-path rust/Cargo.toml -p track-layout-godot --jobs 2
+                  cargo +stable build --locked --release --manifest-path rust/Cargo.toml -p track-layout-godot --jobs 2
                   mkdir -p rust/godot-demo/addons/track-layout/bin
                   cp rust/target/release/libtrack_layout_godot.so rust/godot-demo/addons/track-layout/bin/
+            - name: Test Godot crate
+              run: cargo +stable test --locked --release --manifest-path rust/Cargo.toml -p track-layout-godot --jobs 2
             - name: Install Godot 4.3
               run: |
                   curl --fail --location --retry 3 -o /tmp/godot.zip https://github.com/godotengine/godot-builds/releases/download/4.3-stable/Godot_v4.3-stable_linux.x86_64.zip
@@ -110,6 +119,7 @@ jobs:
                   path: |
                       rust/godot-demo/project.godot
                       rust/godot-demo/smoke.gd
+                      rust/godot-demo/graph_smoke.gd
                       rust/godot-demo/fixtures.json
                       rust/godot-demo/addons/track-layout/
                       rust/bench-results/

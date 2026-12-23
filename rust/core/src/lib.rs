@@ -1,10 +1,29 @@
 //! Independent planar Bézier geometry. No browser or Godot dependencies.
+mod curve;
+mod graph;
+mod laying;
+mod preview;
 mod quadrature;
+mod save;
+mod snap;
+mod spatial;
+mod store;
 mod turnout;
+mod vector;
+pub use curve::{Bounds, Curve, Projection};
+pub use graph::{
+    Change, Entity, Joint, LineStyle, Protected, Refusal, Segment, SegmentStyle, TrackGraph,
+};
+pub use laying::{Laid, LayingSession, Preview};
+pub use preview::End;
+pub use save::normalize_style;
+pub use snap::{Crossing, Hit, OnSegment};
+pub use spatial::SpatialIndex;
+pub use store::{Store, MAX_NUMBER};
 pub use turnout::sample_turnout;
+pub use vector::{aligned, angle_between, unit, Point};
 
 pub type Result<T> = std::result::Result<T, &'static str>;
-type Point = [f64; 2];
 type Point3 = [f64; 3];
 const MAX_COORD: f64 = 1e12;
 const MAX_SAMPLES: usize = 100_000;

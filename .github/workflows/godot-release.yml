@@ -6,8 +6,11 @@ on:
             - 'rust/godot/**'
             - 'rust/release/**'
             - 'rust/godot-demo/smoke.gd'
+            - 'rust/godot-demo/graph_smoke.gd'
             - 'rust/godot-demo/project.godot'
+            - 'rust/tests/**'
             - 'rust/Cargo.toml'
+            - 'rust/Cargo.lock'
             - '.github/workflows/godot-release.yml'
     push:
         branches: [main]
@@ -67,8 +70,8 @@ jobs:
                   MACOSX_DEPLOYMENT_TARGET: '11.0'
               run: |
                   rustup toolchain install stable --profile minimal --target "${{ matrix.target }}"
-                  cargo +stable test --manifest-path rust/Cargo.toml -p track-layout-core
-                  cargo +stable build --release --manifest-path rust/Cargo.toml -p track-layout-godot --target "${{ matrix.target }}"
+                  cargo +stable test --locked --manifest-path rust/Cargo.toml -p track-layout-core
+                  cargo +stable build --locked --release --manifest-path rust/Cargo.toml -p track-layout-godot --target "${{ matrix.target }}"
             - name: Load compiled library in Godot 4.3 and test against reference fixtures
               shell: bash
               run: python rust/release/package_release.py test "${{ matrix.platform }}" "$RUNNER_TEMP/godot-release-stage"
