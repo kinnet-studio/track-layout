@@ -16,3 +16,4 @@ rust/godot-demo/.godot/
 rust/godot-demo/addons/track-layout/bin/
 rust/godot-demo/fixtures.json
 rust/godot-demo/godot-report.json
+rust/core/tests/records/

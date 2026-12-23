@@ -1,10 +1,13 @@
 //! Independent planar Bézier geometry. No browser or Godot dependencies.
+mod curve;
 mod quadrature;
 mod turnout;
+mod vector;
+pub use curve::{Bounds, Curve, Projection};
 pub use turnout::sample_turnout;
+pub use vector::{aligned, angle_between, unit, Point};
 
 pub type Result<T> = std::result::Result<T, &'static str>;
-type Point = [f64; 2];
 type Point3 = [f64; 3];
 const MAX_COORD: f64 = 1e12;
 const MAX_SAMPLES: usize = 100_000;
