@@ -8,9 +8,10 @@ use std::collections::VecDeque;
 const INTERSECTION_SIZE: f64 = 0.5;
 const INTERSECTION_DUPLICATE_T: f64 = 0.01;
 /// The most pairs of pieces one search compares, so that a curve from a damaged
-/// save can't stall it or use up memory. 30 km of overlapping track needs about
-/// a million, the worst shape of that length two million; 2^21 pairs take about
-/// a second in a release build and queue under 200 MB.
+/// save can't stall it or use up memory. The need follows the longer segment's
+/// length: up to 60 km, segments are searched completely however much they
+/// overlap. 2^21 pairs take about a second in a release build and queue under
+/// 200 MB.
 const MAX_INTERSECTION_PAIRS: usize = 1 << 21;
 const PROJECTION_SAMPLES: usize = 500;
 const PROJECTION_PRECISION: f64 = 0.0005;

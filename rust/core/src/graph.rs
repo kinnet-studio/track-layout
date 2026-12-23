@@ -5,6 +5,7 @@
 //! An edit checks everything before it changes anything, so a refusal leaves
 //! the graph as it was.
 use crate::{aligned, norm, normalize_style, unit, valid_coord, Curve, Point, SpatialIndex, Store};
+use std::collections::HashSet;
 
 /// Joints this close, in metres, are the same place.
 const SAME_PLACE: f64 = 0.001;
@@ -485,10 +486,15 @@ impl TrackGraph {
     ) -> Result<(), Refusal> {
         let height = checked_height(metres)?;
         let moved = self.joint(joint).ok_or(Refusal::UnknownJoint)?;
-        let mut segments = Vec::new();
-        for connection in &moved.connections {
-            add(&mut segments, connection.1);
-        }
+        // Not `add`, which scans: a damaged save can give a joint a million
+        // connections.
+        let mut seen = HashSet::new();
+        let segments: Vec<u32> = moved
+            .connections
+            .iter()
+            .map(|connection| connection.1)
+            .filter(|&n| seen.insert(n))
+            .collect();
         if segments.iter().any(|&n| protected(n)) {
             return Err(Refusal::ProtectedSegment);
         }
@@ -1101,6 +1107,29 @@ mod tests {
         assert_eq!(Refusal::SameEnds.name(), "sameEnds");
         assert_eq!(Refusal::BadControlPoints.name(), "badControlPoints");
         assert_eq!(Refusal::Incomplete.name(), "incomplete");
+    }
+
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "timed in release builds")]
+    fn a_joint_of_a_damaged_save_changes_height_quickly() {
+        let connections: Vec<_> = (0..200_000u32).map(|n| [n, n]).collect();
+        let save = serde_json::json!({
+            "joints": [{
+                "jointNumber": 0,
+                "position": {"x": 0, "y": 0},
+                "tangent": {"x": 1, "y": 0},
+                "connections": connections,
+                "direction": {"tangent": [], "reverseTangent": []},
+                "elevation": 0,
+            }],
+            "segments": [],
+        });
+        let mut graph = TrackGraph::new();
+        graph.load_json(&save.to_string()).unwrap();
+        let started = std::time::Instant::now();
+        graph.set_joint_elevation(0, 1.0, FREE).unwrap();
+        let taken = started.elapsed();
+        assert!(taken.as_secs_f64() < 1.0, "{taken:?}");
     }
 
     #[test]
