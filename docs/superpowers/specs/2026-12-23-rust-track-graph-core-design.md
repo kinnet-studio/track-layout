@@ -97,6 +97,8 @@ Rules worth stating, since they shape what an app can do. The laying tool enforc
 
 11. **The search for crossings has a limit.** TypeScript's time grows without bound when two very long tracks lie on top of each other. The core stops after a fixed amount of work and reports what it has found. Segments up to 60 km long are unaffected, however much they overlap.
 
+12. **Values that can't make track are refused.** TypeScript accepts any number for a joint's place, tangent and height and for a gauge. The core refuses non-finite and absurdly large values, heights outside the allowed range, a gauge of zero or less, and more or fewer control points than a preview can produce.
+
 Known oddity, kept as it is: when laying, `connectJoints` and the preview pass _joint_ numbers where _segment_ numbers are meant, when they exclude neighbours from the crossing check. It affects only `splits` on sloped track. Fixing it changes saved output, so it is a separate change after stage 2.
 
 ### Structure
