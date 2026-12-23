@@ -43,7 +43,7 @@ def stage(platform: str, stage_dir: Path) -> Path:
     (addon / "bin").mkdir(parents=True, exist_ok=True)
     (addon / f"{NAME}.gdextension").write_text(descriptor(), encoding="utf-8")
     shutil.copy2(ROOT / "rust/target" / target / "release" / source, addon / "bin" / filename)
-    for file in ("project.godot", "smoke.gd", "fixtures.json"):
+    for file in ("project.godot", "smoke.gd", "graph_smoke.gd", "fixtures.json"):
         shutil.copy2(ROOT / "rust/godot-demo" / file, stage_dir / file)
     cache = stage_dir / ".godot"
     cache.mkdir(exist_ok=True)
