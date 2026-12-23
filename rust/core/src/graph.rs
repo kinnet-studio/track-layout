@@ -8,11 +8,11 @@ use crate::{aligned, norm, normalize_style, unit, valid_coord, Curve, Point, Spa
 use std::collections::HashSet;
 
 /// Joints this close, in metres, are the same place.
-const SAME_PLACE: f64 = 0.001;
+pub(crate) const SAME_PLACE: f64 = 0.001;
 /// How far from its joint, along each axis, a segment's end may lie.
 pub(crate) const JOINT_REACH: f64 = 0.5;
 /// Heights run from minus this to this, in metres.
-const HEIGHT_LIMIT: f64 = 200.0;
+pub(crate) const HEIGHT_LIMIT: f64 = 200.0;
 const INITIAL_CAPACITY: u32 = 10;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -110,7 +110,7 @@ pub enum Refusal {
     GaugeMismatch,
     SlopedBranch,
     StaleHover,
-    /// Kept for parity with TypeScript's `CurveRefusal`; nothing here gives it.
+    /// A branch is where the graph can't split the segment.
     GraphRefused,
     BadSave,
 }
@@ -169,7 +169,7 @@ pub struct TrackGraph {
 }
 
 /// `Math.round`, which takes halves up, also below zero.
-fn js_round(value: f64) -> f64 {
+pub(crate) fn js_round(value: f64) -> f64 {
     let floor = value.floor();
     if value - floor >= 0.5 {
         floor + 1.0
@@ -371,15 +371,14 @@ impl TrackGraph {
         Ok(laid)
     }
 
-    /// Puts a joint into a flat segment at `t`, between 0 and 1 and more than
-    /// 1 mm from either end, and returns its number. Two new segments take the
-    /// place of the old one.
-    pub fn split_segment(
-        &mut self,
+    /// Whether `split_segment` would split the segment there: it, and the joints
+    /// at its start and end, or the refusal.
+    pub(crate) fn check_split(
+        &self,
         segment: u32,
         t: f64,
         protected: Protected,
-    ) -> Result<u32, Refusal> {
+    ) -> Result<(&Segment, &Joint, &Joint), Refusal> {
         let old = self.segment(segment).ok_or(Refusal::UnknownSegment)?;
         if !(t > 0.0 && t < 1.0) {
             return Err(Refusal::BadParameter);
@@ -395,13 +394,26 @@ impl TrackGraph {
         if protected(segment) {
             return Err(Refusal::ProtectedSegment);
         }
-        let (start, end) = (old.start, old.end);
-        let start_joint = self.joint(start).ok_or(Refusal::UnknownJoint)?;
-        let end_joint = self.joint(end).ok_or(Refusal::UnknownJoint)?;
-        if start_joint.elevation != end_joint.elevation {
+        let start = self.joint(old.start).ok_or(Refusal::UnknownJoint)?;
+        let end = self.joint(old.end).ok_or(Refusal::UnknownJoint)?;
+        if start.elevation != end.elevation {
             return Err(Refusal::SlopedSegment);
         }
+        Ok((old, start, end))
+    }
 
+    /// Puts a joint into a flat segment at `t`, between 0 and 1 and more than
+    /// 1 mm from either end, and returns its number. Two new segments take the
+    /// place of the old one.
+    pub fn split_segment(
+        &mut self,
+        segment: u32,
+        t: f64,
+        protected: Protected,
+    ) -> Result<u32, Refusal> {
+        let (old, start_joint, end_joint) = self.check_split(segment, t, protected)?;
+        let (start, end) = (old.start, old.end);
+        let point = old.curve.at(t);
         let height = start_joint.elevation;
         let start_along = aligned(start_joint.tangent, old.curve.derivative(0.0));
         let end_along = !aligned(end_joint.tangent, old.curve.derivative(1.0));

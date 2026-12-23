@@ -1,6 +1,8 @@
 //! Independent planar Bézier geometry. No browser or Godot dependencies.
 mod curve;
 mod graph;
+mod laying;
+mod preview;
 mod quadrature;
 mod save;
 mod snap;
@@ -12,6 +14,8 @@ pub use curve::{Bounds, Curve, Projection};
 pub use graph::{
     Change, Entity, Joint, LineStyle, Protected, Refusal, Segment, SegmentStyle, TrackGraph,
 };
+pub use laying::{Laid, LayingSession, Preview};
+pub use preview::End;
 pub use save::normalize_style;
 pub use snap::{Crossing, Hit, OnSegment};
 pub use spatial::SpatialIndex;
