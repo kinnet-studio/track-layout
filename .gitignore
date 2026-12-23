@@ -6,7 +6,6 @@ dist/
 
 # Rust geometry proof of concept
 rust/target/
-rust/Cargo.lock
 rust/wasm/pkg/
 rust/wasm/pkg-web/
 rust/browser-dist/

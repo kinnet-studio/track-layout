@@ -4,7 +4,7 @@
 //!
 //! An edit checks everything before it changes anything, so a refusal leaves
 //! the graph as it was.
-use crate::{aligned, norm, unit, valid_coord, Curve, Point, SpatialIndex, Store};
+use crate::{aligned, norm, normalize_style, unit, valid_coord, Curve, Point, SpatialIndex, Store};
 
 /// Joints this close, in metres, are the same place.
 const SAME_PLACE: f64 = 0.001;
@@ -178,7 +178,7 @@ fn js_round(value: f64) -> f64 {
 }
 
 /// Rounds to two decimals. Adding zero turns -0 into 0.
-fn round_hundredths(value: f64) -> f64 {
+pub(crate) fn round_hundredths(value: f64) -> f64 {
     js_round(value * 100.0) / 100.0 + 0.0
 }
 
@@ -190,6 +190,16 @@ fn checked_height(metres: f64) -> Result<f64, Refusal> {
     } else {
         Err(Refusal::OutOfRange)
     }
+}
+
+fn stored<T>(items: Vec<(u32, T)>, last_revision: &mut u64) -> crate::Result<Store<Revised<T>>> {
+    let mut store = Store::new(INITIAL_CAPACITY);
+    store.insert_with_numbers(items.into_iter().map(|(n, value)| {
+        *last_revision += 1;
+        let revision = *last_revision;
+        (n, Revised { value, revision })
+    }))?;
+    Ok(store)
 }
 
 /// Adds to a list that stands for a JavaScript `Set`.
@@ -337,10 +347,7 @@ impl TrackGraph {
         });
 
         // A stored bed width counts as the track's footprint when snapping.
-        let mut style = self.new_segment_style.clone();
-        if !style.bed {
-            style.bed_width = None;
-        }
+        let style = normalize_style(self.new_segment_style.clone());
         let laid = self.add_segment(Segment {
             curve,
             start: a,
@@ -513,6 +520,25 @@ impl TrackGraph {
         self.segments = Store::new(INITIAL_CAPACITY);
         self.index = SpatialIndex::new();
         self.changes.push(Change::Replaced);
+    }
+
+    /// Swaps in a loaded graph, listed in the order given. Revisions carry on,
+    /// so that nothing held from before matches.
+    pub(crate) fn replace(
+        &mut self,
+        joints: Vec<(u32, Joint)>,
+        segments: Vec<(u32, Segment)>,
+    ) -> crate::Result<()> {
+        let mut index = SpatialIndex::new();
+        for (n, segment) in &segments {
+            index.insert(segment.curve.bounds(), *n);
+        }
+        let joints = stored(joints, &mut self.last_revision)?;
+        self.segments = stored(segments, &mut self.last_revision)?;
+        self.joints = joints;
+        self.index = index;
+        self.changes.push(Change::Replaced);
+        Ok(())
     }
 
     /// What has changed since the last call, in order.
@@ -729,7 +755,7 @@ mod tests {
             let result = graph.create_joint(position, tangent, elevation);
             assert_eq!(result, Err(refusal));
         }
-        assert_eq!(graph.joint_numbers(), []);
+        assert_eq!(graph.joint_numbers(), [0; 0]);
         let joint = graph.create_joint([0., 0.], [1., 0.], -0.004).unwrap();
         let elevation = graph.joint(joint).unwrap().elevation;
         assert!(elevation == 0.0 && elevation.is_sign_positive());
@@ -905,8 +931,8 @@ mod tests {
         assert_eq!(snapshot(&graph), before);
 
         graph.remove_segment(segment, FREE).unwrap();
-        assert_eq!(graph.joint_numbers(), []);
-        assert_eq!(graph.segment_numbers(), []);
+        assert_eq!(graph.joint_numbers(), [0; 0]);
+        assert_eq!(graph.segment_numbers(), [0; 0]);
         assert_eq!(graph.take_changes(), [Change::Removed(0)]);
     }
 
@@ -959,7 +985,7 @@ mod tests {
         let mut graph = TrackGraph::new();
         let low = line(&mut graph, [0., 0.], [100., 0.]);
         let flat = line(&mut graph, [50., -50.], [50., 50.]);
-        assert_eq!(graph.segment(flat).unwrap().splits, []);
+        assert_eq!(graph.segment(flat).unwrap().splits, [0.0; 0]);
         // The new slope crosses `flat` at its middle, seen as several hits.
         let ramp = slope(&mut graph, [0., 20.], [100., 20.], 0.0, 5.0);
         let splits = &graph.segment(ramp).unwrap().splits;
@@ -969,7 +995,7 @@ mod tests {
         graph.set_joint_elevation(0, 3.0, FREE).unwrap();
         assert_eq!(graph.segment(low).unwrap().splits[0], 0.25);
         graph.set_joint_elevation(0, 0.0, FREE).unwrap();
-        assert_eq!(graph.segment(low).unwrap().splits, []);
+        assert_eq!(graph.segment(low).unwrap().splits, [0.0; 0]);
     }
 
     #[test]
@@ -979,8 +1005,8 @@ mod tests {
         let end = graph.create_joint([200., 0.], [1., 0.], 0.0).unwrap();
         let second = join(&mut graph, 1, end).unwrap();
         graph.set_joint_elevation(1, 5.0, FREE).unwrap();
-        assert_eq!(graph.segment(first).unwrap().splits, []);
-        assert_eq!(graph.segment(second).unwrap().splits, []);
+        assert_eq!(graph.segment(first).unwrap().splits, [0.0; 0]);
+        assert_eq!(graph.segment(second).unwrap().splits, [0.0; 0]);
     }
 
     #[test]
@@ -1054,8 +1080,8 @@ mod tests {
         line(&mut graph, [0., 0.], [100., 0.]);
         let old = graph.revision(Entity::Joint(0));
         graph.clear();
-        assert_eq!(graph.joint_numbers(), []);
-        assert_eq!(graph.segment_numbers(), []);
+        assert_eq!(graph.joint_numbers(), [0; 0]);
+        assert_eq!(graph.segment_numbers(), [0; 0]);
         assert_eq!(graph.snap_distance, Some(20.0));
         assert_eq!(graph.take_changes(), [Change::Added(0), Change::Replaced]);
         assert_eq!(line(&mut graph, [0., 0.], [100., 0.]), 0);

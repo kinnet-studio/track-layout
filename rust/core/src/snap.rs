@@ -704,7 +704,7 @@ mod tests {
         let graph = two_in_a_row();
         assert_eq!(graph.segments_at_joint(1, [100., 0.]), [0, 1]);
         assert_eq!(graph.segments_at_joint(0, [0., 0.]), [0]);
-        assert_eq!(graph.segments_at_joint(2, [100., 0.]), []);
+        assert_eq!(graph.segments_at_joint(2, [100., 0.]), [0; 0]);
     }
 
     #[test]
@@ -712,6 +712,6 @@ mod tests {
         let mut graph = two_in_a_row();
         graph.remove_segment(1, FREE).unwrap();
         assert_eq!(graph.segments_at_joint(1, [100., 0.]), [0]);
-        assert_eq!(graph.segments_at_joint(2, [200., 0.]), []);
+        assert_eq!(graph.segments_at_joint(2, [200., 0.]), [0; 0]);
     }
 }

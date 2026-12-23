@@ -2,6 +2,7 @@
 mod curve;
 mod graph;
 mod quadrature;
+mod save;
 mod snap;
 mod spatial;
 mod store;
@@ -11,6 +12,7 @@ pub use curve::{Bounds, Curve, Projection};
 pub use graph::{
     Change, Entity, Joint, LineStyle, Protected, Refusal, Segment, SegmentStyle, TrackGraph,
 };
+pub use save::normalize_style;
 pub use snap::{Crossing, Hit, OnSegment};
 pub use spatial::SpatialIndex;
 pub use store::{Store, MAX_NUMBER};

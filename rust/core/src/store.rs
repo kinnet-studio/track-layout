@@ -54,17 +54,32 @@ impl<T> Store<T> {
     }
 
     pub fn insert_with_number(&mut self, n: u32, value: T) -> Result<()> {
-        // Checked before growing, so a hostile file can't ask for gigabytes.
-        if n > MAX_NUMBER {
-            return Err("number is above 1000000");
-        }
-        while n as usize >= self.places.len() {
-            self.double();
-        }
-        let queued = self.free.iter().position(|&free| free == n);
-        self.free.remove(queued.ok_or("number is already in use")?);
-        self.put(n, value);
-        Ok(())
+        self.insert_with_numbers([(n, value)])
+    }
+
+    /// Like `insert_with_number` for each in turn, stopping at the first that
+    /// is refused, but in one pass over the free numbers however high they are.
+    pub fn insert_with_numbers(
+        &mut self,
+        entries: impl IntoIterator<Item = (u32, T)>,
+    ) -> Result<()> {
+        let result = entries.into_iter().try_for_each(|(n, value)| {
+            // Checked before growing, so a hostile file can't ask for gigabytes.
+            if n > MAX_NUMBER {
+                return Err("number is above 1000000");
+            }
+            while n as usize >= self.places.len() {
+                self.double();
+            }
+            if self.places[n as usize].is_some() {
+                return Err("number is already in use");
+            }
+            self.put(n, value);
+            Ok(())
+        });
+        let places = &self.places;
+        self.free.retain(|&n| places[n as usize].is_none());
+        result
     }
 
     pub fn remove(&mut self, n: u32) -> Option<T> {
