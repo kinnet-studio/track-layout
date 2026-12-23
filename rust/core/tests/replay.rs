@@ -1,6 +1,10 @@
 //! Replays what the TypeScript code did, as recorded by rust/tests/record.ts.
 use serde::{de::DeserializeOwned, Deserialize};
-use track_layout_core::{Bounds, Curve, Point, SpatialIndex, Store};
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use track_layout_core::{
+    Bounds, Change, Curve, Hit, LineStyle, Point, SegmentStyle, SpatialIndex, Store, TrackGraph,
+};
 
 #[derive(Deserialize)]
 struct Curves {
@@ -183,5 +187,294 @@ fn storage_matches_typescript() {
             let everything = rectangle([-1e9, -1e9, 1e9, 1e9]);
             assert_eq!(index.search(everything), record.all, "{what}");
         }
+    }
+}
+
+/// Snapping to a curve allows for TypeScript's sampling error (D1).
+const SNAP_TOLERANCE: f64 = 0.1;
+
+#[derive(Deserialize)]
+struct Session {
+    name: String,
+    tolerance: f64,
+    steps: Vec<Step>,
+}
+
+/// `result`, `events` and `state` are what TypeScript gave.
+#[derive(Deserialize)]
+struct Step {
+    op: String,
+    args: Vec<Value>,
+    result: Value,
+    events: Vec<Value>,
+    state: Value,
+}
+
+#[derive(Deserialize)]
+struct Save {
+    name: String,
+    json: String,
+}
+
+fn number(value: &Value) -> u32 {
+    value.as_u64().expect("a whole number") as u32
+}
+
+fn float(value: &Value) -> f64 {
+    value.as_f64().expect("a number")
+}
+
+fn point(value: &Value) -> Point {
+    [float(&value[0]), float(&value[1])]
+}
+
+fn style(value: &Value) -> SegmentStyle {
+    let text = |v: &Value| v.as_str().map(str::to_string);
+    let line = &value["lineStyle"];
+    SegmentStyle {
+        track_style: text(&value["trackStyle"]).unwrap(),
+        electrified: value["electrified"].as_bool().unwrap(),
+        catenary_side: value["catenarySide"].as_i64().map(|side| side as i8),
+        bed: value["bed"].as_bool().unwrap(),
+        bed_width: value["bedWidth"].as_f64(),
+        line_style: line.is_object().then(|| LineStyle {
+            preset: text(&line["preset"]),
+            pattern: text(&line["pattern"]),
+            color: line["color"].as_u64().map(|color| color as u32),
+            width: line["width"].as_f64(),
+        }),
+    }
+}
+
+fn hit(hit: Hit) -> Value {
+    let (kind, on) = match hit {
+        Hit::Joint {
+            joint,
+            point,
+            tangent,
+            curvature,
+            track_end,
+        } => {
+            return json!({
+                "type": "joint",
+                "number": joint,
+                "point": point,
+                "tangent": tangent,
+                "curvature": curvature,
+                "trackEnd": track_end,
+            })
+        }
+        Hit::Curve(on) => ("curve", on),
+        Hit::Edge(on) => ("edge", on),
+    };
+    json!({
+        "type": kind,
+        "number": on.segment,
+        "point": on.point,
+        "elevation": on.elevation,
+        "sloped": on.sloped,
+    })
+}
+
+/// Makes one recorded call on the core and gives its result.
+fn apply(graph: &mut TrackGraph, protected: &mut HashSet<u32>, step: &Step) -> Value {
+    let args = &step.args;
+    let is_protected = |n| protected.contains(&n);
+    let result = match step.op.as_str() {
+        "create_joint" => graph
+            .create_joint(point(&args[0]), point(&args[1]), float(&args[2]))
+            .map(|n| json!(n)),
+        "connect_joints" => {
+            let controls: Vec<Point> = args[2].as_array().unwrap().iter().map(point).collect();
+            let (a, b) = (number(&args[0]), number(&args[1]));
+            graph
+                .connect_joints(a, b, &controls, float(&args[3]))
+                .map(|n| json!(n))
+        }
+        "split_segment" => graph
+            .split_segment(number(&args[0]), float(&args[1]), &is_protected)
+            .map(|n| json!(n)),
+        "remove_segment" => graph
+            .remove_segment(number(&args[0]), &is_protected)
+            .map(|()| Value::Null),
+        "set_joint_elevation" => graph
+            .set_joint_elevation(number(&args[0]), float(&args[1]), &is_protected)
+            .map(|()| Value::Null),
+        "set_segment_protected" => {
+            let n = number(&args[0]);
+            if args[1].as_bool().unwrap() {
+                protected.insert(n);
+            } else {
+                protected.remove(&n);
+            }
+            Ok(Value::Null)
+        }
+        "set_new_segment_style" => {
+            graph.new_segment_style = style(&args[0]);
+            Ok(Value::Null)
+        }
+        "set_projection_buffer" => {
+            graph.projection_buffer = float(&args[0]);
+            Ok(Value::Null)
+        }
+        "clear" => {
+            graph.clear();
+            Ok(Value::Null)
+        }
+        "load_json" => {
+            graph.load_json(&args[0].to_string()).unwrap();
+            Ok(Value::Null)
+        }
+        "project" => graph
+            .project(point(&args[0]))
+            .map(|found| found.map_or(Value::Null, hit)),
+        "crossings" => Ok(graph
+            .crossings(number(&args[0]))
+            .iter()
+            .map(|c| json!([c.other, c.t, c.other_t]))
+            .collect()),
+        op => panic!("unknown operation {op}"),
+    };
+    match result {
+        Ok(value) => json!({ "ok": value }),
+        Err(refusal) => {
+            // TypeScript names only some of its refusals.
+            let mut refused = json!({ "refused": true });
+            if step.result.get("reason").is_some() {
+                refused["reason"] = json!(refusal.name());
+            }
+            refused
+        }
+    }
+}
+
+/// The changes as TypeScript's observers report them.
+fn events(changes: Vec<Change>) -> Vec<Value> {
+    let events = |change| match change {
+        Change::Added(n) => vec![json!(["add", n])],
+        Change::Removed(n) => vec![json!(["remove", n])],
+        Change::ElevationChanged(n) => vec![json!(["elevation", n])],
+        Change::Replaced => vec![json!(["replaced"])],
+        Change::Split {
+            old,
+            t,
+            first,
+            second,
+            joint,
+        } => vec![
+            json!(["remove", old]),
+            json!(["add", first]),
+            json!(["add", second]),
+            json!(["split", {
+                "oldSegmentNumber": old,
+                "splitT": t,
+                "firstNewSegment": first,
+                "secondNewSegment": second,
+                "newJointNumber": joint,
+            }]),
+        ],
+    };
+    changes.into_iter().flat_map(events).collect()
+}
+
+/// The first place the two differ. Numbers may differ by what `tolerance`
+/// gives for their path, everything else not at all.
+fn difference(
+    actual: &Value,
+    expected: &Value,
+    path: &str,
+    tolerance: &dyn Fn(&str) -> f64,
+) -> Option<String> {
+    let differs = || Some(format!("{path}: {actual} != TypeScript's {expected}"));
+    match (actual, expected) {
+        (Value::Number(a), Value::Number(e)) => {
+            let gap = (a.as_f64().unwrap() - e.as_f64().unwrap()).abs();
+            (gap > tolerance(path)).then(differs).flatten()
+        }
+        (Value::Array(a), Value::Array(e)) if a.len() == e.len() => a
+            .iter()
+            .zip(e)
+            .enumerate()
+            .find_map(|(i, (a, e))| difference(a, e, &format!("{path}[{i}]"), tolerance)),
+        (Value::Object(a), Value::Object(e)) if a.keys().eq(e.keys()) => a
+            .iter()
+            .find_map(|(k, a)| difference(a, &e[k], &format!("{path}.{k}"), tolerance)),
+        _ if actual == expected => None,
+        _ => differs(),
+    }
+}
+
+/// Runs a session on the core, comparing each step, and gives the graph.
+fn replay(session: &Session) -> TrackGraph {
+    let mut graph = TrackGraph::new();
+    let mut protected = HashSet::new();
+    for (i, step) in session.steps.iter().enumerate() {
+        let result = apply(&mut graph, &mut protected, step);
+        let state: Value = serde_json::from_str(&graph.to_json()).unwrap();
+        let tolerance = |path: &str| {
+            let snapped = step.op == "project"
+                && step.result["ok"]["type"] != "joint"
+                && (path.contains(".point") || path.ends_with(".elevation"));
+            if snapped {
+                SNAP_TOLERANCE
+            } else {
+                session.tolerance
+            }
+        };
+        let found = difference(&result, &step.result, "result", &tolerance)
+            .or_else(|| {
+                let events = Value::Array(events(graph.take_changes()));
+                let expected = Value::Array(step.events.clone());
+                difference(&events, &expected, "events", &tolerance)
+            })
+            .or_else(|| difference(&state, &step.state, "state", &tolerance));
+        if let Some(found) = found {
+            let args: String = json!(step.args).to_string().chars().take(200).collect();
+            panic!(
+                "session \"{}\", step {i} ({} {args}): {found}",
+                session.name, step.op
+            );
+        }
+    }
+    graph
+}
+
+#[test]
+fn graph_sessions_match_typescript() {
+    let sessions: Vec<Session> = load("graph-sessions.json");
+    assert!(sessions.len() > 300);
+    for session in &sessions {
+        replay(session);
+    }
+}
+
+#[test]
+fn typescript_saves_round_trip() {
+    let saves: Vec<Save> = load("round-trip.json");
+    assert!(!saves.is_empty());
+    for save in saves {
+        let mut graph = TrackGraph::new();
+        graph.load_json(&save.json).unwrap();
+        let written: Value = serde_json::from_str(&graph.to_json()).unwrap();
+        let expected: Value = serde_json::from_str(&save.json).unwrap();
+        if let Some(found) = difference(&written, &expected, "save", &|_| 0.0) {
+            panic!("session \"{}\": {found}", save.name);
+        }
+    }
+}
+
+/// For `bun rust/tests/check-saves.ts`, which opens them in TypeScript.
+#[test]
+#[ignore = "writes files for check-saves.ts"]
+fn write_saves() {
+    let sessions: Vec<Session> = load("graph-sessions.json");
+    let folder = format!("{}/tests/records/from-rust", env!("CARGO_MANIFEST_DIR"));
+    // Saves left from an earlier run would be checked as if they were new.
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    for session in &sessions {
+        let name = session.name.replace(|c: char| !c.is_alphanumeric(), "-");
+        let save = replay(session).to_json();
+        std::fs::write(format!("{folder}/{name}.json"), save).unwrap();
     }
 }
