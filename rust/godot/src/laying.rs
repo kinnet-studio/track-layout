@@ -139,9 +139,9 @@ impl TrackLayingRust {
 
     /// Reaches the end the other way. Lasts as `flip_start_tangent` does. Track
     /// laid from existing track to a track end that faces it needs this after
-    /// the last hover, or it is refused as `extendAngle`. Between two tracks,
-    /// an end that is not a track end is reached in the direction its track was
-    /// drawn in, which can make a hairpin; there a flip stays until called again.
+    /// the last hover, or it is refused as `extendAngle`. For any other end
+    /// between two tracks, the tool picks the direction that makes the gentler
+    /// curve and this takes the other; there a flip stays until called again.
     #[func]
     fn flip_end_tangent(&mut self) {
         self.session.flip_end_tangent();

@@ -1,6 +1,10 @@
 import { BCurve } from '@ue-too/curve';
 
 import { CurveCreationEngine } from '../../../src/editing/curve-engine.js';
+import {
+    PreviewCurveCalculator,
+    type PreviewCurveResult,
+} from '../../../src/editing/new-joint.js';
 import type { CurveRefusal, NewJointType } from '../../../src/editing/types.js';
 import { Session, type Slack, slackAt } from './graph.js';
 import { SCRIPTS, TYPES, pairSessions } from './laying-scripts.js';
@@ -432,6 +436,73 @@ function accurateProjection(this: BCurve, p: { x: number; y: number }) {
     return { projection: this.get(bestT), tVal: bestT };
 }
 
+/** The largest curvature of a cubic at 101 places. */
+function sharpestBend({ cps }: PreviewCurveResult): number {
+    const [a, b, c, d] = cps.map(xy) as [XY, XY, XY, XY];
+    let sharpest = 0;
+    for (let i = 0; i <= 100; i++) {
+        const [t, u] = [i / 100, 1 - i / 100];
+        const first = [0, 1].map(
+            k =>
+                3 * u * u * (b[k]! - a[k]!) +
+                6 * u * t * (c[k]! - b[k]!) +
+                3 * t * t * (d[k]! - c[k]!)
+        );
+        const second = [0, 1].map(
+            k =>
+                6 * u * (c[k]! - 2 * b[k]! + a[k]!) +
+                6 * t * (d[k]! - 2 * c[k]! + b[k]!)
+        );
+        const bend =
+            Math.abs(first[0]! * second[1]! - first[1]! * second[0]!) /
+            Math.hypot(...first) ** 3;
+        sharpest = Number.isNaN(bend) ? Infinity : Math.max(sharpest, bend);
+        if (sharpest === Infinity) break;
+    }
+    return sharpest;
+}
+
+/**
+ * D14: between two pieces of track, TypeScript's preview with the end reached
+ * in the direction that makes the gentler curve, as the core does it.
+ */
+const { getPreviewCurve } = PreviewCurveCalculator.prototype;
+function gentlerPreview(
+    this: PreviewCurveCalculator,
+    start: NewJointType,
+    end: NewJointType
+): PreviewCurveResult {
+    const flips = this as unknown as {
+        _previewStartTangentFlipped: boolean;
+        _previewEndTangentFlipped: boolean;
+        _extendAsStraightLine: boolean;
+    };
+    if (
+        flips._extendAsStraightLine ||
+        start.type === 'new' ||
+        end.type === 'new' ||
+        end.type === 'extendingTrack'
+    ) {
+        return getPreviewCurve.call(this, start, end);
+    }
+    const { _previewStartTangentFlipped, _previewEndTangentFlipped } = flips;
+    const reach = (flipped: boolean) => {
+        // The start's flip may be used up by each call.
+        flips._previewStartTangentFlipped = _previewStartTangentFlipped;
+        flips._previewEndTangentFlipped = flipped;
+        return getPreviewCurve.call(this, start, end);
+    };
+    const [drawn, turned] = [false, true].map(f => sharpestBend(reach(f)));
+    const closeness = turned! / (drawn! * 0.999) - 1;
+    if (Math.abs(closeness) < 1e-4) {
+        throw new Error('two curves too alike to be sure which the core takes');
+    }
+    covered.shapes.add(closeness < 0 ? 'end turned' : 'end as drawn');
+    const chosen = reach(closeness < 0 !== _previewEndTangentFlipped);
+    flips._previewEndTangentFlipped = _previewEndTangentFlipped;
+    return chosen;
+}
+
 /** A few curves, then 15 calls to the drawing tool, all at height 0. */
 function randomSession(seed: number): Laying {
     const random = seeded(seed);
@@ -540,6 +611,8 @@ function checkCoverage(): void {
             ...bands.flatMap(a => bands.map(b => `cubic ${a} ${b}`)),
             'straight line',
             'straight line to track',
+            'end turned',
+            'end as drawn',
         ],
     };
     for (const key of ['pairs', 'refusals', 'shapes'] as const) {
@@ -555,6 +628,7 @@ export function recordLaying() {
     const { info, warn } = console;
     const { getProjection } = BCurve.prototype;
     console.info = console.warn = () => {};
+    PreviewCurveCalculator.prototype.getPreviewCurve = gentlerPreview;
     try {
         const create = (name: string) => new Laying(name, EXACT);
         const scripted = pairSessions(create);
@@ -577,6 +651,7 @@ export function recordLaying() {
             cancelled: covered.cancelled,
         };
     } finally {
+        PreviewCurveCalculator.prototype.getPreviewCurve = getPreviewCurve;
         BCurve.prototype.getProjection = getProjection;
         console.info = info;
         console.warn = warn;

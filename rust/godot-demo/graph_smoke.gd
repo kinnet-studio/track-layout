@@ -549,35 +549,6 @@ static func laying_in_handlers(failures: Array[String]) -> void:
 # `pavement_widths` above and the two functions below are copied into
 # rust/README.md.
 
-## Calls `laying.get_preview` or `laying.commit` with the end turned round if
-## that makes a gentler curve, then turns it back. Copied into rust/README.md.
-static func with_gentler_end(laying: TrackLayingRust, action: Callable) -> Dictionary:
-	var plain := laying.get_preview()
-	# Anywhere else the tool chooses the end's direction itself.
-	if plain.is_empty() or plain.start.type == "free" or plain.end.type in ["free", "trackEnd"]:
-		return action.call()
-	laying.flip_end_tangent()
-	var turned := laying.get_preview()
-	var gentler := not turned.is_empty() and sharpest_bend(turned.controls) < sharpest_bend(plain.controls)
-	if not gentler:
-		laying.flip_end_tangent()
-	var result: Dictionary = action.call()
-	# The flip outlives a commit, so it has to be taken back here.
-	if gentler:
-		laying.flip_end_tangent()
-	return result
-
-static func sharpest_bend(controls: PackedFloat64Array) -> float:
-	var places := PackedFloat64Array()
-	for i in 101:
-		places.append(i / 100.0)
-	var points := TrackLayoutRust.new().query_curve(controls, places)
-	var sharpest := 0.0
-	for i in range(4, points.size(), 6):
-		# The curvature is NaN where a curve stops and turns back.
-		sharpest = INF if is_nan(points[i]) else maxf(sharpest, absf(points[i]))
-	return sharpest
-
 ## How far a curve turns in all, in degrees.
 static func turning(controls: PackedFloat64Array) -> float:
 	var samples := TrackLayoutRust.new().sample_centerline(controls, 0.25)
@@ -591,10 +562,10 @@ static func turning(controls: PackedFloat64Array) -> float:
 	return rad_to_deg(total)
 
 ## Curves between two taxiways, in each quadrant and with the one they end on
-## drawn either way. Where they cross at a narrow angle, the shorter of the two
-## possible curves can be the hairpin.
+## drawn either way. The tool takes the gentler of the two possible curves. The
+## other is a hairpin, though where they cross at a narrow angle it can be the
+## shorter one.
 static func connecting_curves(failures: Array[String]) -> void:
-	var hairpins := 0
 	for crossing: Array in [[Vector2(0, 1), 95], [Vector2(0.6, 0.8), 140], [Vector2(0.8, 0.6), 160]]:
 		var other: Vector2 = crossing[0]
 		for drawn: int in [1, -1]:
@@ -610,26 +581,17 @@ static func connecting_curves(failures: Array[String]) -> void:
 				var end := other * 100 * quadrant.y
 				laying.hover_start(100 * quadrant.x, 0)
 				laying.hover_end(end.x, end.y)
-				var plain := laying.get_preview()
-				if turning(plain.controls) > 180:
-					hairpins += 1
-				var preview := with_gentler_end(laying, laying.get_preview)
-				check(failures, label + "preview is put back", laying.get_preview(), plain)
-				var laid := with_gentler_end(laying, laying.commit)
+				var preview := laying.get_preview()
+				laying.flip_end_tangent()
+				check(failures, label + "flipped is a hairpin", turning(laying.get_preview().controls) > 180, true)
+				laying.flip_end_tangent()
+				var laid := laying.commit()
 				check(failures, label + "laid", laid.ok, true)
 				var controls: PackedFloat64Array = graph.get_segment(laid.segment).controls
 				check(failures, label + "as previewed", controls, preview.controls)
 				var turned := turning(controls)
 				if turned > crossing[1]:
 					failures.append("%sturns %.0f degrees" % [label, turned])
-
-				# A flip left on would show in the next curve.
-				var fresh := TrackLayingRust.for_graph(graph)
-				for tool: TrackLayingRust in [laying, fresh]:
-					tool.hover_start(-300 * quadrant.x, 0)
-					tool.hover_end(-3 * end.x, -3 * end.y)
-				check(failures, label + "nothing left flipped", laying.get_preview(), fresh.get_preview())
-	check(failures, "plain previews that are hairpins", hairpins, 12)
 
 ## Points to draw each segment with, by segment number.
 static func centerlines(graph: TrackGraphRust) -> Dictionary:

@@ -106,8 +106,7 @@ preview, a commit.
   segment has gone.
 - A joint has one tangent, and every segment there leaves along it or against
   it. A sharp turn between two tracks is a separate connecting curve, laid from
-  the middle of one to the middle of the other. Lay it with
-  [the helper below](#cases-that-can-surprise), or it can come out as a hairpin.
+  the middle of one to the middle of the other.
 - A crossing never connects tracks. Two joints have at most one segment between
   them.
 - Sloped track can't be split or branched from, and a branch must be level.
@@ -273,53 +272,11 @@ the next.
 
 #### Cases that can surprise
 
-**A curve between two tracks can be a hairpin.** With both ends on track, the
-tool turns the start to face the end, but turns the end to face the start only
-if it is a `trackEnd`. A `branchCurve`, `branchJoint` or `besideTrack` end is
-reached in the direction its track was drawn in. That is the wrong way for about
-half of all connecting curves: they overshoot and double back, and `commit` lays
-them all the same. `flip_end_tangent()` puts that right, but at such an end the
-flip stays on after `commit` and would spoil the next curve. This helper tries
-both ways, uses the one with the gentler bend, and takes the flip back:
-
-```gdscript
-## Calls `laying.get_preview` or `laying.commit` with the end turned round if
-## that makes a gentler curve, then turns it back.
-static func with_gentler_end(laying: TrackLayingRust, action: Callable) -> Dictionary:
-	var plain := laying.get_preview()
-	# Anywhere else the tool chooses the end's direction itself.
-	if plain.is_empty() or plain.start.type == "free" or plain.end.type in ["free", "trackEnd"]:
-		return action.call()
-	laying.flip_end_tangent()
-	var turned := laying.get_preview()
-	var gentler := not turned.is_empty() and sharpest_bend(turned.controls) < sharpest_bend(plain.controls)
-	if not gentler:
-		laying.flip_end_tangent()
-	var result: Dictionary = action.call()
-	# The flip outlives a commit, so it has to be taken back here.
-	if gentler:
-		laying.flip_end_tangent()
-	return result
-
-static func sharpest_bend(controls: PackedFloat64Array) -> float:
-	var places := PackedFloat64Array()
-	for i in 101:
-		places.append(i / 100.0)
-	var points := TrackLayoutRust.new().query_curve(controls, places)
-	var sharpest := 0.0
-	for i in range(4, points.size(), 6):
-		# The curvature is NaN where a curve stops and turns back.
-		sharpest = INF if is_nan(points[i]) else maxf(sharpest, absf(points[i]))
-	return sharpest
-```
-
-Draw `with_gentler_end(laying, laying.get_preview)` while the player is aiming,
-and lay with `with_gentler_end(laying, laying.commit)`. It works for any pair of
-ends, and leaves alone those where the tool chooses the direction. It redraws
-the preview, so a start flip that is used only once is lost. Where it chooses, it
-overrides a flip of the end that the player made. The end may still be flipped
-while signal handlers run during the commit, so don't lay track with the same
-tool in them.
+**A flip outlasts the piece it was meant for.** For a curve between two tracks,
+the tool picks the direction at the end that makes the gentler curve, and
+`flip_end_tangent()` gives the other one, usually a hairpin. At a `branchCurve`,
+`branchJoint` or `besideTrack` end the flip stays on after `commit`, so call it
+again before the next piece.
 
 **Closing a gap needs a flip.** Laying from existing track to the end of a track
 that faces the start gives `extendAngle` until you call `flip_end_tangent()`.

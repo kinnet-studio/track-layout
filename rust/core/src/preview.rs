@@ -1,10 +1,13 @@
 //! The shape of a curve about to be laid, ported operation for operation from
 //! `PreviewCurveCalculator` in src/editing/new-joint.ts.
-use crate::{angle_between, graph::js_round, norm, unit, OnSegment, Point};
+use crate::{angle_between, graph::js_round, norm, unit, Curve, OnSegment, Point};
 use std::f64::consts::PI;
 
 const TENSION_MIN: f64 = 0.1;
 const TENSION_MAX: f64 = 3.0;
+/// A curve is turned round at its end only if that makes its sharpest bend at
+/// least this much gentler, so that rounding can't decide between equal curves.
+const GENTLER: f64 = 0.999;
 
 /// Where a curve about to be laid starts or ends.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -121,7 +124,9 @@ impl ShapeSettings {
         self.tension = (js_round(tension * 10.0) / 10.0).clamp(TENSION_MIN, TENSION_MAX);
     }
 
-    /// The control points between two ends. As in TypeScript, a flip that
+    /// The control points between two ends. Between two pieces of track, the end
+    /// is reached in the direction that makes the gentler curve, or in the other
+    /// if flipped, except at a track end, which faces the start. As in TypeScript, a flip that
     /// turned a tangent away from the other end is used once and then dropped.
     pub fn shape(&mut self, start: &End, end: &End) -> Shape {
         let (from, to) = (start.point(), end.point());
@@ -139,18 +144,27 @@ impl ShapeSettings {
             (Some(start_constraint), Some((end_tangent, end_curvature))) => {
                 let (tangent, curvature) = start_constraint;
                 let tangent = facing(tangent, from, to, &mut self.start_flipped);
-                let end_tangent = if matches!(end, End::TrackEnd { .. }) {
-                    facing(end_tangent, to, from, &mut self.end_flipped)
-                } else if self.end_flipped {
-                    scale(end_tangent, -1.0)
-                } else {
-                    end_tangent
+                let reach_along = |end_tangent: Point| {
+                    cubic(
+                        (from, tangent, curvature),
+                        (to, end_tangent, end_curvature),
+                        self.tension,
+                    )
                 };
-                let controls = cubic(
-                    (from, tangent, curvature),
-                    (to, end_tangent, end_curvature),
-                    self.tension,
-                );
+                let controls = if matches!(end, End::TrackEnd { .. }) {
+                    reach_along(facing(end_tangent, to, from, &mut self.end_flipped))
+                } else {
+                    // TypeScript keeps the direction in which the track was
+                    // drawn, which makes about half of these curves hairpins.
+                    let drawn = reach_along(end_tangent);
+                    let turned = reach_along(scale(end_tangent, -1.0));
+                    let turn = sharpest_bend(&turned) < sharpest_bend(&drawn) * GENTLER;
+                    if turn != self.end_flipped {
+                        turned
+                    } else {
+                        drawn
+                    }
+                };
                 (controls, false)
             }
         };
@@ -190,6 +204,22 @@ fn facing(tangent: Point, from: Point, to: Point, flipped: &mut bool) -> Point {
         *flipped = !faces_away;
     }
     tangent
+}
+
+/// The largest curvature at 101 places. Infinite where a curve stops and turns
+/// back, or if it can't be drawn.
+fn sharpest_bend(controls: &[Point]) -> f64 {
+    let Ok(curve) = Curve::new(controls) else {
+        return f64::INFINITY;
+    };
+    (0..=100).fold(0.0, |sharpest, i| {
+        let bend = curve.curvature(f64::from(i) / 100.0).abs();
+        if bend.is_nan() {
+            f64::INFINITY
+        } else {
+            bend.max(sharpest)
+        }
+    })
 }
 
 fn quadratic(from: Point, to: Point, tangent: Point, curvature: f64, tension: f64) -> Vec<Point> {
@@ -301,6 +331,54 @@ mod tests {
         let shape = shape(extending(0., 0., EAST), extending(100., 50., EAST));
         assert_eq!(shape.controls.len(), 4);
         assert!(!shape.reversed);
+    }
+
+    /// A joint at (x, y) with more track, along `tangent`.
+    fn branching(x: f64, y: f64, tangent: Point) -> End {
+        End::BranchJoint {
+            joint: 0,
+            point: [x, y],
+            elevation: 0.0,
+            tangent,
+            curvature: 0.0,
+            gauge: 1.067,
+        }
+    }
+
+    #[test]
+    fn a_curve_between_two_tracks_takes_the_gentler_direction() {
+        // From a track along x to one along y, 100 m from where they cross.
+        for (x, y) in [(1., 1.), (1., -1.), (-1., 1.), (-1., -1.)] {
+            for drawn in [[0., 1.], [0., -1.]] {
+                let start = branching(100. * x, 0., EAST);
+                let end = branching(0., 100. * y, drawn);
+                let mut settings = ShapeSettings::new();
+                let chosen = settings.shape(&start, &end).controls;
+                // The last control point is on the crossing's side of the end.
+                assert!(chosen[2][1] * y < 100., "{x} {y} {drawn:?}: {chosen:?}");
+                assert!(sharpest_bend(&chosen) < 1. / 50.);
+
+                // A flip takes the other way, and stays.
+                settings.end_flipped = true;
+                for _ in 0..2 {
+                    let other = settings.shape(&start, &end).controls;
+                    assert!(other[2][1] * y > 100.);
+                    assert!(sharpest_bend(&other) > 1. / 5.);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn equal_curves_keep_the_direction_the_track_was_drawn_in() {
+        // Straight at the middle of a track across: either way bends as much.
+        for turn in [0.3_f64, 1.0, 2.0] {
+            let (along, across) = ([turn.cos(), turn.sin()], [-turn.sin(), turn.cos()]);
+            let end = branching(100. * along[0], 100. * along[1], across);
+            let controls = shape(branching(0., 0., along), end).controls;
+            let last = sub(controls[3], controls[2]);
+            assert!(last[0] * across[0] + last[1] * across[1] > 0.);
+        }
     }
 
     #[test]

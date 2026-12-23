@@ -101,6 +101,8 @@ Rules worth stating, since they shape what an app can do. The laying tool enforc
 
 13. **Moving the start drops the old end.** In TypeScript, hovering a new start after an end keeps the end and its preview, so a commit would lay the old shape from the new start. The web's own tool never does this, but an app calling the core directly could. The core drops the end and the preview.
 
+14. **A curve between two tracks takes the gentler direction.** Where the end is on a branch point or beside track, TypeScript reaches it in the direction in which that track was drawn, so about half of all connecting curves overshoot and double back (207 degrees of turning at a 1.6 m radius, against 90 degrees at 63 m, for two tracks crossing at 90 degrees). The core compares the sharpest bend both ways and takes the gentler, and `flip_end_tangent` gives the other. The shorter curve would be the wrong test: where tracks cross at a narrow angle, the hairpin can be shorter. The replayed sessions apply the same rule to TypeScript's own preview.
+
 Known oddity, kept as it is: when laying, `connectJoints` and the preview pass _joint_ numbers where _segment_ numbers are meant, when they exclude neighbours from the crossing check. It affects only `splits` on sloped track. Fixing it changes saved output, so it is a separate change after stage 2.
 
 ### Structure
@@ -182,7 +184,7 @@ Stage 2 gets its own implementation plan, written after stage 1 lands. This sect
 - Objects from `getJoint` and similar calls are read-only copies. Changing one no longer changes the graph.
 - Observers fire in the same order as now, but after the whole edit is complete, so a listener sees the finished graph and not a half-done one.
 - `TrackCurveManager` and `TrackJointManager` can't be constructed on their own.
-- The [deliberate differences](#deliberate-differences) from stage 1 apply on the web too: better snapping on long track, previews that show an existing joint's real height, and the new refusals `sameEnds` and `staleHover`.
+- The [deliberate differences](#deliberate-differences) from stage 1 apply on the web too: better snapping on long track, previews that show an existing joint's real height, connecting curves that take the gentler direction, and the new refusals `sameEnds` and `staleHover`.
 - An edit made inside an observer has its events delivered after the current ones.
 
 These go in an "Upgrading from 0.15" section of the README.
