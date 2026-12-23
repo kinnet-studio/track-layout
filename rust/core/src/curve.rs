@@ -10,13 +10,14 @@ const INTERSECTION_DUPLICATE_T: f64 = 0.01;
 const PROJECTION_SAMPLES: usize = 500;
 const PROJECTION_PRECISION: f64 = 0.0005;
 
+#[derive(Clone, Copy, PartialEq)]
 pub struct Bounds {
     pub min: Point,
     pub max: Point,
 }
 
 impl Bounds {
-    fn overlaps(&self, other: &Bounds) -> bool {
+    pub(crate) fn overlaps(&self, other: &Bounds) -> bool {
         self.min[0] <= other.max[0]
             && other.min[0] <= self.max[0]
             && self.min[1] <= other.max[1]

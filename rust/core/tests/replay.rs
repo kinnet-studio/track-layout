@@ -1,6 +1,6 @@
 //! Replays what the TypeScript code did, as recorded by rust/tests/record.ts.
 use serde::{de::DeserializeOwned, Deserialize};
-use track_layout_core::{Curve, Point};
+use track_layout_core::{Bounds, Curve, Point, SpatialIndex, Store};
 
 #[derive(Deserialize)]
 struct Curves {
@@ -26,6 +26,40 @@ struct PairRecord {
     a: Vec<Point>,
     b: Vec<Point>,
     hits: Vec<(f64, f64)>,
+}
+
+#[derive(Deserialize)]
+struct Storage {
+    stores: Vec<Vec<StoreStep>>,
+    indexes: Vec<Vec<IndexStep>>,
+}
+
+/// `listing` is every (number, value) in order, after the step.
+#[derive(Deserialize)]
+struct StoreStep {
+    op: String,
+    n: u32,
+    ok: bool,
+    listing: Vec<(u32, usize)>,
+}
+
+/// `found` and `all` are searches made after the step.
+#[derive(Deserialize)]
+struct IndexStep {
+    op: String,
+    item: u32,
+    bounds: [f64; 4],
+    ok: bool,
+    area: [f64; 4],
+    found: Vec<u32>,
+    all: Vec<u32>,
+}
+
+fn rectangle([min_x, min_y, max_x, max_y]: [f64; 4]) -> Bounds {
+    Bounds {
+        min: [min_x, min_y],
+        max: [max_x, max_y],
+    }
 }
 
 fn load<T: DeserializeOwned>(name: &str) -> T {
@@ -102,6 +136,52 @@ fn curves_match_typescript() {
                 (hit.0 - expected.0).abs() <= 1e-9 && (hit.1 - expected.1).abs() <= 1e-9,
                 "pair {i}: {hit:?} != {expected:?}"
             );
+        }
+    }
+}
+
+#[test]
+fn storage_matches_typescript() {
+    let records: Storage = load("storage.json");
+    assert_eq!((records.stores.len(), records.indexes.len()), (20, 20));
+
+    for (i, script) in records.stores.iter().enumerate() {
+        assert_eq!(script.len(), 200);
+        let mut store = Store::new(10);
+        for (step, record) in script.iter().enumerate() {
+            let what = format!("store {i} step {step}");
+            match record.op.as_str() {
+                "insert" => assert_eq!(store.insert(step), record.n, "{what}"),
+                "insertAt" => {
+                    let inserted = store.insert_with_number(record.n, step);
+                    assert_eq!(inserted.is_ok(), record.ok, "{what}");
+                }
+                "remove" => assert_eq!(store.remove(record.n).is_some(), record.ok, "{what}"),
+                op => panic!("{what}: unknown operation {op}"),
+            }
+            let listing: Vec<(u32, usize)> = store
+                .numbers()
+                .into_iter()
+                .map(|n| (n, *store.get(n).unwrap()))
+                .collect();
+            assert_eq!(listing, record.listing, "{what}");
+        }
+    }
+
+    for (i, script) in records.indexes.iter().enumerate() {
+        assert_eq!(script.len(), 200);
+        let mut index = SpatialIndex::new();
+        for (step, record) in script.iter().enumerate() {
+            let what = format!("index {i} step {step}");
+            let bounds = rectangle(record.bounds);
+            match record.op.as_str() {
+                "insert" => index.insert(bounds, record.item),
+                "remove" => assert_eq!(index.remove(bounds, record.item), record.ok, "{what}"),
+                op => panic!("{what}: unknown operation {op}"),
+            }
+            assert_eq!(index.search(rectangle(record.area)), record.found, "{what}");
+            let everything = rectangle([-1e9, -1e9, 1e9, 1e9]);
+            assert_eq!(index.search(everything), record.all, "{what}");
         }
     }
 }
