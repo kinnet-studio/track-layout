@@ -316,7 +316,8 @@ impl TrackGraph {
 
     /// Lays a segment from joint `a` to joint `b` with one or two control
     /// points between them. This is the low-level call: it does not check
-    /// tangents, gauges or slopes. The laying session does.
+    /// tangents, gauges or slopes. The laying session does, except for the
+    /// direction at the end of a straight line.
     pub fn connect_joints(
         &mut self,
         a: u32,

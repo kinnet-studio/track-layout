@@ -106,7 +106,8 @@ preview, a commit.
   segment has gone.
 - A joint has one tangent, and every segment there leaves along it or against
   it. A sharp turn between two tracks is a separate connecting curve, laid from
-  the middle of one to the middle of the other.
+  the middle of one to the middle of the other. Lay it with
+  [the helper below](#cases-that-can-surprise), or it can come out as a hairpin.
 - A crossing never connects tracks. Two joints have at most one segment between
   them.
 - Sloped track can't be split or branched from, and a branch must be level.
@@ -166,15 +167,19 @@ Make one with `TrackGraphRust.new()`.
 
 `connect_joints` is the low-level call. It **does not check tangents, gauges or
 slopes**, so it can make track that no train could run on. The drawing tool
-checks all three. `set_joint_elevation` doesn't check the laying rules either:
-it can leave a switch with a sloped branch.
+checks gauges and slopes, and keeps to the tangents except in
+[straight-line mode](#cases-that-can-surprise). `set_joint_elevation` doesn't
+check the laying rules either: it can leave a switch with a sloped branch.
 
 In `get_joint`, `connections` maps each neighbouring joint to the segment that
 leads there, and `along` and `against` list the neighbouring joints whose
 segments leave along and against the tangent. In `get_segment`, `start` and
 `end` are joints, `from` and `to` the heights there, and `splits` the values of
-`t` where a sloped segment is divided for height. `controls` is all the control
-points, ready for `TrackLayoutRust.sample_centerline`.
+`t` where the segment is divided for height. Sloped track is divided between its
+crossings with any other track, and flat track between its crossings with sloped
+track. The values are worked out when a segment is laid, comes from a split or
+changes height, not when other track is laid across it later. `controls` is all
+the control points, ready for `TrackLayoutRust.sample_centerline`.
 
 `project` returns `{hit: ""}` when there is nothing near (or for a point that
 isn't finite). Otherwise `hit` is:
@@ -185,6 +190,14 @@ isn't finite). Otherwise `hit` is:
   `curvature`, `elevation`, `sloped`.
 - `"edge"`: beside a segment. The same keys, with `x`, `y` where a new track
   would run alongside it.
+
+An edge hit needs a point farther from the segment than `snap_distance`, but
+nearer than half the width of both tracks together plus `projection_buffer`. A
+track's width is its `bedWidth`, or its gauge if it has no bed. So with a
+`snap_distance` of 20 and the default widths there are no edge hits. To get
+them, lower `snap_distance`, or set a wide bed in `new_segment_style` for both
+tracks. With `{"bed": true, "bedWidth": 45}`, points from 20 to 45.5 m away snap
+to a line 45 m away.
 
 A tangent gives a direction only; don't rely on its length.
 
@@ -224,15 +237,15 @@ Two things to get right in handlers:
 
 Make one for a graph with `TrackLayingRust.for_graph(graph)`.
 
-| Method                                       | What it does                                                                                                                                                                                 |
-| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `hover_start(x, y)`                          | Puts the start at a point, or on the track there, and drops the end. Returns `{ok, end}`.                                                                                                    |
-| `hover_end(x, y)`                            | Puts the end, and makes the preview. Returns `{ok, end}`.                                                                                                                                    |
-| `get_preview()`                              | `{controls, reversed, from, to, gradient, start, end}`, or `{}` if there is none.                                                                                                            |
-| `commit()`                                   | Lays the preview. Returns `{ok, segment, start_joint, end_joint, x, y}`, with the point where the track ended. Both hovers are dropped, also after a refusal.                                |
-| `cancel()`                                   | Drops both hovers and the preview.                                                                                                                                                           |
-| `flip_start_tangent()`, `flip_end_tangent()` | Leaves the start, or reaches the end, the other way. A flip stays on for later hovers until called again, except that one which gives a tangent back its stored direction is used only once. |
-| `raise()`, `lower()`                         | Moves `elevation` to the next step, and with it the hovered end (or the start, while there is no end). Existing track keeps its height; a branch start stops both.                           |
+| Method                                       | What it does                                                                                                                                                                                                                                                 |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `hover_start(x, y)`                          | Puts the start at a point, or on the track there, and drops the end. Returns `{ok, end}`.                                                                                                                                                                    |
+| `hover_end(x, y)`                            | Puts the end, and makes the preview. Returns `{ok, end}`.                                                                                                                                                                                                    |
+| `get_preview()`                              | `{controls, reversed, from, to, gradient, start, end}`, or `{}` if there is none.                                                                                                                                                                            |
+| `commit()`                                   | Lays the preview. Returns `{ok, segment, start_joint, end_joint, x, y}`, with the point where the track ended. Both hovers are dropped, also after a refusal.                                                                                                |
+| `cancel()`                                   | Drops both hovers and the preview.                                                                                                                                                                                                                           |
+| `flip_start_tangent()`, `flip_end_tangent()` | Leaves the start, or reaches the end, the other way. A flip stays on for later hovers until called again, except that one which gives a tangent back its stored direction is used only once. See [below](#cases-that-can-surprise) for when to flip the end. |
+| `raise()`, `lower()`                         | Moves `elevation` to the next step, and with it the hovered end (or the start, while there is no end). Existing track keeps its height; a branch start stops both.                                                                                           |
 
 The `end` in a hover's reply has `type`, `x`, `y`, `elevation`. `type` is
 `"free"` (away from track), `"besideTrack"` (alongside, joining nothing),
@@ -246,36 +259,100 @@ first and `to` at the last. If `reversed`, they run from the end to the start.
 `gradient` is the rise from start to end in percent, or `null` for a preview
 shorter than 0.01 m.
 
-| Property         | Default | Meaning                                                                               |
-| ---------------- | ------- | ------------------------------------------------------------------------------------- |
-| `gauge`          | 1.067   | Metres. Track joins only track of the same gauge.                                     |
-| `tension`        | 1.0     | How far curves follow their tangents, 0.1 to 3 in steps of 0.1. Clamped to the range. |
-| `straight_line`  | false   | Lay straight track, along the start's tangent if it has one.                          |
-| `elevation`      | 0       | Height of ends off existing track, from the next hover on. Clamped to -200 to 200 m.  |
-| `elevation_step` | 1       | How far `raise` and `lower` go, at least 0.01 m.                                      |
+| Property         | Default | Meaning                                                                                         |
+| ---------------- | ------- | ----------------------------------------------------------------------------------------------- |
+| `gauge`          | 1.067   | Metres. Track joins only track of the same gauge.                                               |
+| `tension`        | 1.0     | How far curves follow their tangents, 0.1 to 3 in steps of 0.1. Clamped to the range.           |
+| `straight_line`  | false   | Lay straight track, along the start's tangent if it has one. The end's direction isn't checked. |
+| `elevation`      | 0       | Height of ends off existing track, from the next hover on. Clamped to -200 to 200 m.            |
+| `elevation_step` | 1       | How far `raise` and `lower` go, at least 0.01 m.                                                |
 
 A non-finite number, a gauge of 0 or less or too small a step logs an error and
 leaves the property as it was. The properties stay from one piece of track to
 the next.
 
-Two cases that can surprise:
+#### Cases that can surprise
 
-- Laying **from existing track to the end of a track that faces the start**,
-  for instance to close a gap, gives `extendAngle` until you call
-  `flip_end_tangent()`. Call it after the last `hover_end`, and after any
-  `raise`, `lower`, `tension` or `straight_line` change, just before `commit`:
-  depending on which way the joint's tangent is stored, the flip may hold for
-  the present preview only. A refused `commit` drops the hovers, so hover both
-  ends again before flipping.
-- In **straight-line mode with both ends snapped to track**, the preview stops
-  short, on the straight line from the start, but `commit` lays track all the
-  way to the snapped point.
+**A curve between two tracks can be a hairpin.** With both ends on track, the
+tool turns the start to face the end, but turns the end to face the start only
+if it is a `trackEnd`. A `branchCurve`, `branchJoint` or `besideTrack` end is
+reached in the direction its track was drawn in. That is the wrong way for about
+half of all connecting curves: they overshoot and double back, and `commit` lays
+them all the same. `flip_end_tangent()` puts that right, but at such an end the
+flip stays on after `commit` and would spoil the next curve. This helper tries
+both ways, uses the one with the gentler bend, and takes the flip back:
+
+```gdscript
+## Calls `laying.get_preview` or `laying.commit` with the end turned round if
+## that makes a gentler curve, then turns it back.
+static func with_gentler_end(laying: TrackLayingRust, action: Callable) -> Dictionary:
+	var plain := laying.get_preview()
+	# Anywhere else the tool chooses the end's direction itself.
+	if plain.is_empty() or plain.start.type == "free" or plain.end.type in ["free", "trackEnd"]:
+		return action.call()
+	laying.flip_end_tangent()
+	var turned := laying.get_preview()
+	var gentler := not turned.is_empty() and sharpest_bend(turned.controls) < sharpest_bend(plain.controls)
+	if not gentler:
+		laying.flip_end_tangent()
+	var result: Dictionary = action.call()
+	# The flip outlives a commit, so it has to be taken back here.
+	if gentler:
+		laying.flip_end_tangent()
+	return result
+
+static func sharpest_bend(controls: PackedFloat64Array) -> float:
+	var places := PackedFloat64Array()
+	for i in 101:
+		places.append(i / 100.0)
+	var points := TrackLayoutRust.new().query_curve(controls, places)
+	var sharpest := 0.0
+	for i in range(4, points.size(), 6):
+		# The curvature is NaN where a curve stops and turns back.
+		sharpest = INF if is_nan(points[i]) else maxf(sharpest, absf(points[i]))
+	return sharpest
+```
+
+Draw `with_gentler_end(laying, laying.get_preview)` while the player is aiming,
+and lay with `with_gentler_end(laying, laying.commit)`. It works for any pair of
+ends, and leaves alone those where the tool chooses the direction. It redraws
+the preview, so a start flip that is used only once is lost.
+
+**Closing a gap needs a flip.** Laying from existing track to the end of a track
+that faces the start gives `extendAngle` until you call `flip_end_tangent()`.
+Call it after the last `hover_end`, and after any `raise`, `lower`,
+`flip_start_tangent`, `tension` or `straight_line` change, just before `commit`:
+depending on which way the joint's tangent is stored, the flip may hold for the
+present preview only. A refused `commit` drops the hovers, so hover both ends
+again before flipping.
+
+**Straight-line mode can lay a kinked join.** It doesn't check the direction in
+which the new track meets the track at its end; only a `trackEnd` is refused,
+and only from 90 degrees. Join track with `straight_line` off. Also, with both
+ends snapped to track, the preview stops short, on the straight line from the
+start, but `commit` lays track all the way to the snapped point.
+
+**Track that branches off a tight curve has a small kink there**, usually of up
+to a few degrees. It is larger for longer track and for a lower `tension`.
 
 ### Airfields
 
 Track of different gauges doesn't join, so use **one nominal gauge** for all
 runways and taxiways. Keep the pavement width in your own data, by segment
 number, and move it in `segment_split`.
+
+`save_json` holds none of your own data. Save it yourself, by segment number:
+joints and segments keep their numbers through a save and load. Put it back
+after `load_json`, which sends `graph_replaced`, where the example below clears
+its widths.
+
+An exit from the very end of a runway carries the runway on, so it is refused
+with `extendAngle` if its other end lies at 90 degrees or more from the runway's
+direction. Within `snap_distance` of the end you always get that joint, because
+a joint wins over a segment even if the segment is nearer. So start an exit that
+turns back farther in than that. Letting `snap_distance` follow the camera zoom
+keeps its reach the same on the screen, and lets a player zoom in to place such
+an exit.
 
 ### Example
 
@@ -343,7 +420,9 @@ static func airfield_example() -> Dictionary:
 	laying.hover_end(1700, -300)
 	# Draw this while the player is still aiming.
 	var preview := laying.get_preview()
-	var aim := TrackLayoutRust.new().sample_centerline(preview.controls, 5.0)
+	var aim := PackedFloat64Array()
+	if not preview.is_empty():
+		aim = TrackLayoutRust.new().sample_centerline(preview.controls, 5.0)
 	var taxiway := laying.commit()
 	if taxiway.ok:
 		widths[taxiway.segment] = 23.0

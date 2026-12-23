@@ -21,6 +21,7 @@ pub struct TrackLayingRust {
     #[var(get = get_tension, set = set_tension)]
     tension: PhantomVar<f64>,
     /// Whether to lay straight track, along the start's tangent if it has one.
+    /// The direction in which it meets track at its end is not checked.
     #[var(get = get_straight_line, set = set_straight_line)]
     straight_line: PhantomVar<bool>,
     /// Track joins only track of the same gauge.
@@ -128,10 +129,9 @@ impl TrackLayingRust {
         self.session.cancel();
     }
 
-    /// Leaves the start the other way. Track is laid facing the other end
-    /// unless flipped. The flip also counts for later hovers, until this is
-    /// called again; but one that gave a tangent back its own direction is used
-    /// only once.
+    /// Leaves the start the other way. It faces the end unless flipped. The
+    /// flip also counts for later hovers, until this is called again; but one
+    /// that gave a tangent back its own direction is used only once.
     #[func]
     fn flip_start_tangent(&mut self) {
         self.session.flip_start_tangent();
@@ -139,7 +139,9 @@ impl TrackLayingRust {
 
     /// Reaches the end the other way. Lasts as `flip_start_tangent` does. Track
     /// laid from existing track to a track end that faces it needs this after
-    /// the last hover, or it is refused as `extendAngle`.
+    /// the last hover, or it is refused as `extendAngle`. Between two tracks,
+    /// an end that is not a track end is reached in the direction its track was
+    /// drawn in, which can make a hairpin; there a flip stays until called again.
     #[func]
     fn flip_end_tangent(&mut self) {
         self.session.flip_end_tangent();
