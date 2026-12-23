@@ -95,7 +95,7 @@ Rules worth stating, since they shape what an app can do. The laying tool enforc
 
 10. **A snap to a curve or its edge reports that segment's own height.** When several segments are within reach, TypeScript returns the nearest one but keeps the height of the first it looked at. The core returns the nearest segment's height.
 
-11. **The search for crossings has a limit.** TypeScript's time grows without bound when two very long tracks lie on top of each other. The core stops after a fixed amount of work and reports what it has found. Tracks that overlap for up to 30 km are unaffected.
+11. **The search for crossings has a limit.** TypeScript's time grows without bound when two very long tracks lie on top of each other. The core stops after a fixed amount of work and reports what it has found. Segments up to 60 km long are unaffected, however much they overlap.
 
 Known oddity, kept as it is: when laying, `connectJoints` and the preview pass _joint_ numbers where _segment_ numbers are meant, when they exclude neighbours from the crossing check. It affects only `splits` on sloped track. Fixing it changes saved output, so it is a separate change after stage 2.
 
