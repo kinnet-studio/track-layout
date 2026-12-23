@@ -365,8 +365,8 @@ impl TrackGraph {
         Ok(laid)
     }
 
-    /// Puts a joint into a flat segment at `t`, which must be between 0 and 1
-    /// and not at either, and returns its number. Two new segments take the
+    /// Puts a joint into a flat segment at `t`, between 0 and 1 and more than
+    /// 1 mm from either end, and returns its number. Two new segments take the
     /// place of the old one.
     pub fn split_segment(
         &mut self,
@@ -376,6 +376,14 @@ impl TrackGraph {
     ) -> Result<u32, Refusal> {
         let old = self.segment(segment).ok_or(Refusal::UnknownSegment)?;
         if !(t > 0.0 && t < 1.0) {
+            return Err(Refusal::BadParameter);
+        }
+        let point = old.curve.at(t);
+        let at_an_end = [0.0, 1.0].into_iter().any(|end| {
+            let q = old.curve.at(end);
+            norm([point[0] - q[0], point[1] - q[1]]) <= SAME_PLACE
+        });
+        if at_an_end {
             return Err(Refusal::BadParameter);
         }
         if protected(segment) {
@@ -395,7 +403,7 @@ impl TrackGraph {
         let tangent = unit(first_curve.derivative(1.0));
         let (gauge, style) = (old.gauge, old.style.clone());
 
-        let joint = self.add_joint(Joint::bare(old.curve.at(t), tangent, height));
+        let joint = self.add_joint(Joint::bare(point, tangent, height));
         self.drop_segment(segment);
         let mut add_half = |curve: Curve, start: u32, end: u32| {
             let splits = self.compute_splits(&curve, height, height, |_, _| false);
@@ -849,6 +857,10 @@ mod tests {
             (flat, 0.0, FREE, Refusal::BadParameter),
             (flat, 1.0, FREE, Refusal::BadParameter),
             (flat, f64::NAN, FREE, Refusal::BadParameter),
+            // Within 1 mm of an end, which would leave a half with no length.
+            (flat, 1e-17, FREE, Refusal::BadParameter),
+            (flat, 5e-6, FREE, Refusal::BadParameter),
+            (flat, 1.0 - 5e-6, FREE, Refusal::BadParameter),
             (sloped, 0.5, FREE, Refusal::SlopedSegment),
             (flat, 0.5, &|n| n == flat, Refusal::ProtectedSegment),
             (9, 0.5, FREE, Refusal::UnknownSegment),
@@ -859,14 +871,44 @@ mod tests {
     }
 
     #[test]
+    fn splits_just_over_a_millimetre_from_an_end() {
+        let mut graph = TrackGraph::new();
+        let flat = line(&mut graph, [0., 0.], [100., 0.]);
+        assert!(graph.split_segment(flat, 2e-5, FREE).is_ok());
+    }
+
+    #[test]
+    fn a_split_with_no_spare_number_reuses_the_old_one() {
+        let mut graph = TrackGraph::new();
+        for i in 0..10 {
+            let y = 10.0 * f64::from(i);
+            line(&mut graph, [0., y], [100., y]);
+        }
+        graph.take_changes();
+        let joint = graph.split_segment(4, 0.5, FREE).unwrap();
+        assert_eq!(
+            graph.take_changes(),
+            [Change::Split {
+                old: 4,
+                t: 0.5,
+                first: 4,
+                second: 10,
+                joint
+            }]
+        );
+    }
+
+    #[test]
     fn removes_and_drops_bare_joints() {
         let mut graph = TrackGraph::new();
         let segment = line(&mut graph, [0., 0.], [100., 0.]);
         graph.take_changes();
+        let before = snapshot(&graph);
         let refused = graph.remove_segment(segment, &|_| true);
         assert_eq!(refused, Err(Refusal::ProtectedSegment));
+        assert_eq!(snapshot(&graph), before);
         assert_eq!(graph.remove_segment(9, FREE), Err(Refusal::UnknownSegment));
-        assert_eq!(graph.take_changes(), []);
+        assert_eq!(snapshot(&graph), before);
 
         graph.remove_segment(segment, FREE).unwrap();
         assert_eq!(graph.joint_numbers(), []);
