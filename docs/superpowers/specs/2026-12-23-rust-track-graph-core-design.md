@@ -62,7 +62,7 @@ The TypeScript behaviour at `d84b23e` is the specification, except where [Delibe
 
 Not ported, because they only serve drawing: draw data, draw order and offset polylines. `branchToNewJoint`, `extendTrackFromJoint` and `createNewTrackSegment` wait for stage 2; `connectJoints` covers them.
 
-Rules worth stating, since they shape what an app can do. The laying tool enforces all of them, except that in straight-line mode it doesn't check the direction in which track meets its end (a track end is refused only from 90 degrees), as in TypeScript. So track is joined in curved mode. `connect_joints` is the low-level call: as in TypeScript, it does not check tangents, gauges or slopes, and its documentation says so.
+Rules worth stating, since they shape what an app can do. The laying tool enforces all of them, except that in straight-line mode it doesn't check the direction in which track meets its end (a track end is refused only from 90 degrees), as in TypeScript. So track is joined in curved mode. Off a tight curve, curved mode also leaves a small kink, as in TypeScript. `connect_joints` is the low-level call: as in TypeScript, it does not check tangents, gauges or slopes, and its documentation says so.
 
 - A joint has one tangent. Every segment at it leaves along the tangent or against it, so a sharp turn at a crossing is not a joint: it is a separate connecting curve between the two tracks, laid from the middle of one to the middle of the other. This also suits taxiways.
 - A crossing never connects tracks.

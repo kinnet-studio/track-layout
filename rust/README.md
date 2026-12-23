@@ -167,8 +167,8 @@ Make one with `TrackGraphRust.new()`.
 
 `connect_joints` is the low-level call. It **does not check tangents, gauges or
 slopes**, so it can make track that no train could run on. The drawing tool
-checks gauges and slopes, and keeps to the tangents except in
-[straight-line mode](#cases-that-can-surprise). `set_joint_elevation` doesn't
+checks gauges and slopes, and follows the tangents except in straight-line mode
+and off tight curves (see [Cases that can surprise](#cases-that-can-surprise)). `set_joint_elevation` doesn't
 check the laying rules either: it can leave a switch with a sloped branch.
 
 In `get_joint`, `connections` maps each neighbouring joint to the segment that
@@ -316,7 +316,10 @@ static func sharpest_bend(controls: PackedFloat64Array) -> float:
 Draw `with_gentler_end(laying, laying.get_preview)` while the player is aiming,
 and lay with `with_gentler_end(laying, laying.commit)`. It works for any pair of
 ends, and leaves alone those where the tool chooses the direction. It redraws
-the preview, so a start flip that is used only once is lost.
+the preview, so a start flip that is used only once is lost. Where it chooses, it
+overrides a flip of the end that the player made. The end may still be flipped
+while signal handlers run during the commit, so don't lay track with the same
+tool in them.
 
 **Closing a gap needs a flip.** Laying from existing track to the end of a track
 that faces the start gives `extendAngle` until you call `flip_end_tangent()`.
@@ -332,8 +335,9 @@ and only from 90 degrees. Join track with `straight_line` off. Also, with both
 ends snapped to track, the preview stops short, on the straight line from the
 start, but `commit` lays track all the way to the snapped point.
 
-**Track that branches off a tight curve has a small kink there**, usually of up
-to a few degrees. It is larger for longer track and for a lower `tension`.
+**Track laid from or to a point on a tight curve has a kink there**, usually of a
+few degrees. It is larger for longer track and for a lower `tension`: 2 km of
+track off a tight curve can have more than 20 degrees.
 
 ### Airfields
 
