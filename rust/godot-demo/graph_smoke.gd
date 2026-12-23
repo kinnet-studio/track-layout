@@ -18,6 +18,7 @@ static func run() -> Array[String]:
 	laying_settings(failures)
 	laying_without_a_graph(failures)
 	laying_in_handlers(failures)
+	readme_example(failures)
 	return failures
 
 static func check(failures: Array[String], label: String, actual: Variant, expected: Variant) -> void:
@@ -543,3 +544,96 @@ static func laying_in_handlers(failures: Array[String]) -> void:
 	var commit := Callable(holder[0], "commit")
 	check(failures, "commit that loses the tool", commit.call().ok, true)
 	check(failures, "lost tool is freed", weak_tool.get_ref() == null, true)
+
+# `pavement_widths` above and the two functions below are copied into
+# rust/README.md.
+
+## Points to draw each segment with, by segment number.
+static func centerlines(graph: TrackGraphRust) -> Dictionary:
+	var lines := {}
+	var track := TrackLayoutRust.new()
+	# A handler that captured `graph` itself would keep it alive for ever.
+	var weak: WeakRef = weakref(graph)
+	var redraw := func(segment: int):
+		# A handler that ran before this one may have removed it.
+		var found: Dictionary = weak.get_ref().get_segment(segment)
+		if not found.is_empty():
+			lines[segment] = track.sample_centerline(found.controls, 5.0)
+	graph.segment_added.connect(redraw)
+	graph.segment_split.connect(func(old: int, first: int, second: int, _joint: int, _t: float):
+		lines.erase(old)
+		redraw.call(first)
+		redraw.call(second))
+	graph.segment_removed.connect(func(segment: int): lines.erase(segment))
+	graph.graph_replaced.connect(func():
+		lines.clear()
+		for segment in weak.get_ref().segment_numbers():
+			redraw.call(segment))
+	return lines
+
+static func airfield_example() -> Dictionary:
+	var graph := TrackGraphRust.new()
+	# How near a click must be to snap to a joint or to track, in metres.
+	graph.snap_distance = 20
+	var widths := pavement_widths(graph)
+	var lines := centerlines(graph)
+	var laying := TrackLayingRust.for_graph(graph)
+
+	# The runway, as two clicks: a start and an end.
+	laying.hover_start(0, 0)
+	laying.hover_end(3000, 0)
+	var runway := laying.commit()
+	if runway.ok:
+		widths[runway.segment] = 45.0
+
+	# A taxiway that branches off the runway. The start snaps to the runway,
+	# which the commit splits in two.
+	laying.hover_start(1500, 5)
+	laying.hover_end(1700, -300)
+	# Draw this while the player is still aiming.
+	var preview := laying.get_preview()
+	var aim := TrackLayoutRust.new().sample_centerline(preview.controls, 5.0)
+	var taxiway := laying.commit()
+	if taxiway.ok:
+		widths[taxiway.segment] = 23.0
+	else:
+		print("Refused: ", taxiway.reason)
+
+	# Save, and load into another graph.
+	var saved := graph.save_json()
+	var loaded := TrackGraphRust.new()
+	var loaded_lines := centerlines(loaded)
+	var reply := loaded.load_json(saved)
+	if not reply.ok:
+		print("Not loaded: ", reply.message)
+
+	return {
+		"graph": graph, "widths": widths, "lines": lines, "aim": aim,
+		"loaded": loaded, "loaded_lines": loaded_lines,
+	}
+
+static func readme_example(failures: Array[String]) -> void:
+	var made := airfield_example()
+	var graph: TrackGraphRust = made.graph
+	var segments := Array(graph.segment_numbers())
+	segments.sort()
+	check(failures, "example segments", segments.size(), 3)
+	for name: String in ["widths", "lines", "loaded_lines"]:
+		var keys: Array = made[name].keys()
+		keys.sort()
+		check(failures, "example " + name, keys, segments)
+	var widths: Array = made.widths.values()
+	widths.sort()
+	check(failures, "example width values", widths, [23.0, 45.0, 45.0])
+	check(failures, "example preview", made.aim.size() > 2, true)
+
+	# Track that was never given a width can still be split.
+	graph.clear()
+	add_line(graph, [0.0, 100.0])
+	check(failures, "split without a width", graph.split_segment(0, 0.5).ok, true)
+	check(failures, "widths without a width", made.widths, {})
+
+	var weak: WeakRef = weakref(graph)
+	graph = null
+	made.clear()
+	check(failures, "example graph is freed", weak.get_ref() == null, true)

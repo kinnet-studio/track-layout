@@ -282,7 +282,7 @@ dependencies = [
 
 [[package]]
 name = "track-layout-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -290,7 +290,7 @@ dependencies = [
 
 [[package]]
 name = "track-layout-godot"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "godot",
  "track-layout-core",
@@ -298,7 +298,7 @@ dependencies = [
 
 [[package]]
 name = "track-layout-wasm"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "track-layout-core",
  "wasm-bindgen",

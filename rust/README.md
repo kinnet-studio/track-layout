@@ -1,17 +1,24 @@
-# Rust geometry POC
+# Rust core and Godot addon
 
 The TypeScript package and existing renderers remain unchanged. This workspace
-ports a narrowly scoped geometry kernel and exposes the **same Rust code** to
-WebAssembly and native Godot 4.3+ (GDExtension). No Rust or WASM build is required
-to install or build the existing npm package.
+ports the track geometry, the track graph and the drawing tool to Rust. The
+geometry goes to both WebAssembly and native Godot 4.3+ (GDExtension); the graph
+and drawing tool are in the Godot addon only, for now. No Rust or WASM build is
+required to install or build the existing npm package.
+
+To use the addon in a game, see [release/README.md](release/README.md) for the
+download, and [Track graph and drawing tool](#track-graph-and-drawing-tool).
 
 ## Workspace
 
-- `core`: dependency-free planar Bézier and turnout geometry.
+- `core`: planar Bézier and turnout geometry, the track graph, snapping, the
+  drawing tool and the save format. Depends only on `serde` and `serde_json`.
 - `wasm`: thin wasm-bindgen adapter.
-- `godot`: thin GDExtension adapter, registered as `TrackLayoutRust`.
+- `godot`: thin GDExtension adapter, registered as `TrackLayoutRust`,
+  `TrackGraphRust` and `TrackLayingRust`.
 - `tests`: reference fixtures generated from the existing `BCurve` and
-  `sampleSegment` implementations, plus an independent dense polyline reference.
+  `sampleSegment` implementations, plus an independent dense polyline reference,
+  and recordings of TypeScript sessions that the Rust tests replay.
 - `godot-demo`: headless native verification project (no interactive editor yet).
 
 ## Wire API
@@ -43,8 +50,8 @@ with bisection, includes both endpoints, and uses an equal station interval
 `ds = total/ceil(total/spacing)` no greater than the requested spacing. It is
 a numerical approximation, not TS `advanceByDistance` or a new 3D grade model.
 Zero-length centerlines are rejected; output is limited to 100,000 points.
-This API works for one segment; concatenation across a track graph, vertical
-alignment, snapping and general intersection detection are not ported here.
+This API works for one segment; concatenation across segments and vertical
+alignment are not provided. Snapping and the track graph are separate, below.
 
 ## Planar turnout API (v0.2.0)
 
@@ -87,6 +94,276 @@ and throw are approximate; flangeways, guard rails, actual blade shapes,
 vertical profile, lock/interlocking state and train routing are left to
 subsequent work. The API is additive; previous calls are unchanged.
 
+## Track graph and drawing tool
+
+`TrackGraphRust` holds joints and the segments of track between them.
+`TrackLayingRust` lays track in it as a player draws: a start, an end, a
+preview, a commit.
+
+- Coordinates are planar `x`, `y` in metres, passed as `float` (64-bit), never
+  `Vector2`. A 3D game maps them to its own ground plane.
+- Joints and segments are known by number. A number is reused after its joint or
+  segment has gone.
+- A joint has one tangent, and every segment there leaves along it or against
+  it. A sharp turn between two tracks is a separate connecting curve, laid from
+  the middle of one to the middle of the other.
+- A crossing never connects tracks. Two joints have at most one segment between
+  them.
+- Sloped track can't be split or branched from, and a branch must be level.
+
+### Replies and refusals
+
+Most editing methods return a `Dictionary`: `{ok: true, ...}`, or
+`{ok: false, reason: "..."}` when nothing was changed. Always look at `ok`
+before the other keys. A refusal is normal play and logs nothing, except for
+wrong arguments: `badValue`, `badControlPoints`, `badParameter` and a height
+that isn't finite also log a Godot error. An edit of a joint or segment that
+doesn't exist answers `unknownJoint` or `unknownSegment`; reading one gives an
+empty result.
+
+| `reason`           | Meaning                                                                                                             |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------- |
+| `unknownJoint`     | There is no joint with that number.                                                                                 |
+| `unknownSegment`   | There is no segment with that number.                                                                               |
+| `outOfRange`       | A height outside -200 to 200 m, or not a finite number.                                                             |
+| `badValue`         | A coordinate, tangent or gauge that is not finite, absurdly large, or a gauge of 0 or less.                         |
+| `badControlPoints` | `connect_joints` wasn't given `[x, y]` or `[x0, y0, x1, y1]`.                                                       |
+| `badParameter`     | A split position outside 0 to 1, or within 1 mm of an end of the segment.                                           |
+| `alreadyJoined`    | A segment already joins those two places.                                                                           |
+| `sameEnds`         | The track would start and end at the same joint or point.                                                           |
+| `protectedSegment` | The edit would remove, split or raise a segment you marked as protected.                                            |
+| `soleConnection`   | Removing it would leave a switch with no track on one side and two or more on the other. Remove one of those first. |
+| `slopedSegment`    | A sloped segment can't be split.                                                                                    |
+| `slopedBranch`     | A branch has to be level: both ends at one height, and not off sloped track.                                        |
+| `extendAngle`      | Track carrying on from the end of a track has to leave in its direction.                                            |
+| `gaugeMismatch`    | The track to join or branch off has another gauge than the tool's.                                                  |
+| `incomplete`       | No start and end to lay: `commit` before both were hovered or twice in a row, or `hover_end` before `hover_start`.  |
+| `staleHover`       | What an end snapped to has changed or gone since it was hovered. Hover again.                                       |
+| `graphRefused`     | Reserved for a branch the graph can't split. The checks before a commit should mean you never see it.               |
+| `badSave`          | `load_json` was given data it can't load. `message` says what is wrong.                                             |
+| `noGraph`          | The drawing tool was made without a graph.                                                                          |
+
+### `TrackGraphRust`
+
+Make one with `TrackGraphRust.new()`.
+
+| Method                                                | What it does                                                                                                                                                                   |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `create_joint(x, y, tangent_x, tangent_y, elevation)` | Makes a joint with no track. Returns `{ok, joint}`.                                                                                                                            |
+| `connect_joints(a, b, controls, gauge)`               | Lays a segment between joints `a` and `b`. `controls` is a `PackedFloat64Array` of the one or two control points between them. Returns `{ok, segment}`.                        |
+| `split_segment(segment, t)`                           | Puts a joint into a level segment, `t` between 0 and 1. Returns `{ok, joint, first, second}`.                                                                                  |
+| `remove_segment(segment)`                             | Removes a segment, and its joints if nothing else meets them. Returns `{ok}`.                                                                                                  |
+| `set_joint_elevation(joint, metres)`                  | Moves a joint and the ends of its segments to a height, rounded to 0.01 m. Returns `{ok}`.                                                                                     |
+| `set_segment_protected(segment, protected)`           | Marks a segment (say one with a building on it) so that it can't be removed, split or raised. Returns nothing. Marks are dropped by `clear` and `load_json`, and aren't saved. |
+| `clear()`                                             | Removes all joints and segments. Settings stay.                                                                                                                                |
+| `joint_numbers()`, `segment_numbers()`                | All numbers, as `PackedInt64Array`, in no particular order.                                                                                                                    |
+| `get_joint(joint)`                                    | `{x, y, tangent_x, tangent_y, elevation, connections, along, against}`, or `{}`. See below.                                                                                    |
+| `get_segment(segment)`                                | `{controls, start, end, from, to, gauge, splits, style}`, or `{}`. See below.                                                                                                  |
+| `project(x, y)`                                       | What is under a point. See below.                                                                                                                                              |
+| `crossings(segment)`                                  | Where other segments cross this one: an array of `{other, t, other_t}`, ordered by `t`.                                                                                        |
+| `save_json()`                                         | The graph as a `String`, in the same format as the web package's.                                                                                                              |
+| `load_json(json)`                                     | Replaces the graph with a saved one. Returns `{ok}`, or `{ok: false, reason: "badSave", message}` and keeps the present graph.                                                 |
+
+`connect_joints` is the low-level call. It **does not check tangents, gauges or
+slopes**, so it can make track that no train could run on. The drawing tool
+checks all three. `set_joint_elevation` doesn't check the laying rules either:
+it can leave a switch with a sloped branch.
+
+In `get_joint`, `connections` maps each neighbouring joint to the segment that
+leads there, and `along` and `against` list the neighbouring joints whose
+segments leave along and against the tangent. In `get_segment`, `start` and
+`end` are joints, `from` and `to` the heights there, and `splits` the values of
+`t` where a sloped segment is divided for height. `controls` is all the control
+points, ready for `TrackLayoutRust.sample_centerline`.
+
+`project` returns `{hit: ""}` when there is nothing near (or for a point that
+isn't finite). Otherwise `hit` is:
+
+- `"joint"`: `joint`, `x`, `y`, `tangent_x`, `tangent_y`, `curvature`, and
+  `track_end`, true if only one segment meets the joint.
+- `"curve"`: on a segment. `segment`, `t`, `x`, `y`, `tangent_x`, `tangent_y`,
+  `curvature`, `elevation`, `sloped`.
+- `"edge"`: beside a segment. The same keys, with `x`, `y` where a new track
+  would run alongside it.
+
+A tangent gives a direction only; don't rely on its length.
+
+| Property            | Meaning                                                                                                                                                                                         |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `snap_distance`     | How near, in metres, a point snaps to a joint or segment. 0 (the default) means unset: half the gauge or bed width, which is very small on a large map. Negative or non-finite values become 0. |
+| `projection_buffer` | Extra metres for snapping beside track, and to joints while `snap_distance` is 0. Default 0.5. Negative and NaN become 0.                                                                       |
+| `new_segment_style` | Style of segments laid from now on. Setting it replaces the whole style; absent or unknown values get their defaults. The addon only stores it, for your drawing and the web's.                 |
+
+The style keys are those of the save format: `trackStyle` (`"ballasted"` or
+`"slab"`), `electrified`, `catenarySide` (1 or -1), `bed`, `bedWidth` (at least
+1 m, default 3, only with a bed) and `lineStyle`, with `preset` (`"tunnel"`,
+`"bridge"`, `"planned"`, `"disused"`), `pattern` (`"solid"`, `"dashed"`,
+`"dotted"`, `"dash-dot"`), `color` (0 to 0xFFFFFF) and `width` (1 to 8).
+
+| Signal                                        | Sent                                                             |
+| --------------------------------------------- | ---------------------------------------------------------------- |
+| `segment_added(segment)`                      | For each new segment.                                            |
+| `segment_removed(segment)`                    | For each removed segment.                                        |
+| `segment_split(old, first, second, joint, t)` | Instead of one removal and two additions.                        |
+| `segment_elevation_changed(segment)`          | For each segment whose heights changed.                          |
+| `graph_replaced()`                            | Once after `load_json` or `clear`, instead of a signal for each. |
+
+Signals come after the whole edit, so a handler sees the finished graph. A
+handler may edit the graph; the signals of that edit wait until the present ones
+have been delivered. So a number in a signal may by then be gone.
+
+Two things to get right in handlers:
+
+- In `segment_split`, **a half can have the same number as `old`**. Take your
+  data for `old` out before putting data in for `first` and `second`.
+- **A handler that captures the graph or the drawing tool keeps it alive for
+  ever**, because the graph holds the handler. Capture `weakref(graph)` or
+  `weakref(laying)` and call `get_ref()` in the handler.
+
+### `TrackLayingRust`
+
+Make one for a graph with `TrackLayingRust.for_graph(graph)`.
+
+| Method                                       | What it does                                                                                                                                                                                 |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hover_start(x, y)`                          | Puts the start at a point, or on the track there, and drops the end. Returns `{ok, end}`.                                                                                                    |
+| `hover_end(x, y)`                            | Puts the end, and makes the preview. Returns `{ok, end}`.                                                                                                                                    |
+| `get_preview()`                              | `{controls, reversed, from, to, gradient, start, end}`, or `{}` if there is none.                                                                                                            |
+| `commit()`                                   | Lays the preview. Returns `{ok, segment, start_joint, end_joint, x, y}`, with the point where the track ended. Both hovers are dropped, also after a refusal.                                |
+| `cancel()`                                   | Drops both hovers and the preview.                                                                                                                                                           |
+| `flip_start_tangent()`, `flip_end_tangent()` | Leaves the start, or reaches the end, the other way. A flip stays on for later hovers until called again, except that one which gives a tangent back its stored direction is used only once. |
+| `raise()`, `lower()`                         | Moves `elevation` to the next step, and with it the hovered end (or the start, while there is no end). Existing track keeps its height; a branch start stops both.                           |
+
+The `end` in a hover's reply has `type`, `x`, `y`, `elevation`. `type` is
+`"free"` (away from track), `"besideTrack"` (alongside, joining nothing),
+`"trackEnd"` (carries on from the end of a track), `"branchJoint"` (at a joint
+with more track) or `"branchCurve"` (in the middle of a segment, which the
+commit splits). The joint types add `joint`; `besideTrack` and `branchCurve` add
+`segment` and `t`.
+
+In the preview, `controls` is all the control points, with heights `from` at the
+first and `to` at the last. If `reversed`, they run from the end to the start.
+`gradient` is the rise from start to end in percent, or `null` for a preview
+shorter than 0.01 m.
+
+| Property         | Default | Meaning                                                                               |
+| ---------------- | ------- | ------------------------------------------------------------------------------------- |
+| `gauge`          | 1.067   | Metres. Track joins only track of the same gauge.                                     |
+| `tension`        | 1.0     | How far curves follow their tangents, 0.1 to 3 in steps of 0.1. Clamped to the range. |
+| `straight_line`  | false   | Lay straight track, along the start's tangent if it has one.                          |
+| `elevation`      | 0       | Height of ends off existing track, from the next hover on. Clamped to -200 to 200 m.  |
+| `elevation_step` | 1       | How far `raise` and `lower` go, at least 0.01 m.                                      |
+
+A non-finite number, a gauge of 0 or less or too small a step logs an error and
+leaves the property as it was. The properties stay from one piece of track to
+the next.
+
+Two cases that can surprise:
+
+- Laying **from existing track to the end of a track that faces the start**,
+  for instance to close a gap, gives `extendAngle` until you call
+  `flip_end_tangent()`. Call it after the last `hover_end`, and after any
+  `raise`, `lower`, `tension` or `straight_line` change, just before `commit`:
+  depending on which way the joint's tangent is stored, the flip may hold for
+  the present preview only. A refused `commit` drops the hovers, so hover both
+  ends again before flipping.
+- In **straight-line mode with both ends snapped to track**, the preview stops
+  short, on the straight line from the start, but `commit` lays track all the
+  way to the snapped point.
+
+### Airfields
+
+Track of different gauges doesn't join, so use **one nominal gauge** for all
+runways and taxiways. Keep the pavement width in your own data, by segment
+number, and move it in `segment_split`.
+
+### Example
+
+This lays a runway, branches a taxiway off it, saves and loads, keeping widths
+and drawing points by segment number. It is run by `godot-demo/graph_smoke.gd`,
+so copy it into a script and call `airfield_example()`.
+
+```gdscript
+## Pavement widths by segment number, kept right as the graph changes.
+static func pavement_widths(graph: TrackGraphRust) -> Dictionary:
+	var widths := {}
+	graph.segment_split.connect(func(old: int, first: int, second: int, _joint: int, _t: float):
+		if not widths.has(old):
+			return
+		# A half can have the old number, so take the width out first.
+		var width: float = widths[old]
+		widths.erase(old)
+		widths[first] = width
+		widths[second] = width)
+	graph.segment_removed.connect(func(segment: int): widths.erase(segment))
+	graph.graph_replaced.connect(func(): widths.clear())
+	return widths
+
+## Points to draw each segment with, by segment number.
+static func centerlines(graph: TrackGraphRust) -> Dictionary:
+	var lines := {}
+	var track := TrackLayoutRust.new()
+	# A handler that captured `graph` itself would keep it alive for ever.
+	var weak: WeakRef = weakref(graph)
+	var redraw := func(segment: int):
+		# A handler that ran before this one may have removed it.
+		var found: Dictionary = weak.get_ref().get_segment(segment)
+		if not found.is_empty():
+			lines[segment] = track.sample_centerline(found.controls, 5.0)
+	graph.segment_added.connect(redraw)
+	graph.segment_split.connect(func(old: int, first: int, second: int, _joint: int, _t: float):
+		lines.erase(old)
+		redraw.call(first)
+		redraw.call(second))
+	graph.segment_removed.connect(func(segment: int): lines.erase(segment))
+	graph.graph_replaced.connect(func():
+		lines.clear()
+		for segment in weak.get_ref().segment_numbers():
+			redraw.call(segment))
+	return lines
+
+static func airfield_example() -> Dictionary:
+	var graph := TrackGraphRust.new()
+	# How near a click must be to snap to a joint or to track, in metres.
+	graph.snap_distance = 20
+	var widths := pavement_widths(graph)
+	var lines := centerlines(graph)
+	var laying := TrackLayingRust.for_graph(graph)
+
+	# The runway, as two clicks: a start and an end.
+	laying.hover_start(0, 0)
+	laying.hover_end(3000, 0)
+	var runway := laying.commit()
+	if runway.ok:
+		widths[runway.segment] = 45.0
+
+	# A taxiway that branches off the runway. The start snaps to the runway,
+	# which the commit splits in two.
+	laying.hover_start(1500, 5)
+	laying.hover_end(1700, -300)
+	# Draw this while the player is still aiming.
+	var preview := laying.get_preview()
+	var aim := TrackLayoutRust.new().sample_centerline(preview.controls, 5.0)
+	var taxiway := laying.commit()
+	if taxiway.ok:
+		widths[taxiway.segment] = 23.0
+	else:
+		print("Refused: ", taxiway.reason)
+
+	# Save, and load into another graph.
+	var saved := graph.save_json()
+	var loaded := TrackGraphRust.new()
+	var loaded_lines := centerlines(loaded)
+	var reply := loaded.load_json(saved)
+	if not reply.ok:
+		print("Not loaded: ", reply.message)
+
+	return {
+		"graph": graph, "widths": widths, "lines": lines, "aim": aim,
+		"loaded": loaded, "loaded_lines": loaded_lines,
+	}
+```
+
 ## Build and verify
 
 From the repository root:
@@ -94,9 +371,15 @@ From the repository root:
 ```sh
 bun install --frozen-lockfile
 bun rust/tests/generate.ts
-cargo test --manifest-path rust/Cargo.toml -p track-layout-core
+cargo test --locked --manifest-path rust/Cargo.toml -p track-layout-core
+# The timed tests run only in release builds.
+cargo test --locked --release --manifest-path rust/Cargo.toml -p track-layout-core
+# Saves written by Rust, opened in TypeScript.
+cargo test --locked --release --manifest-path rust/Cargo.toml -p track-layout-core --test replay write_saves -- --ignored --exact
+bun rust/tests/check-saves.ts
+cargo test --locked --release --manifest-path rust/Cargo.toml -p track-layout-godot
 rustup target add wasm32-unknown-unknown
-wasm-pack build rust/wasm --target nodejs --release --no-opt --out-dir pkg
+wasm-pack build rust/wasm --target nodejs --release --no-opt --out-dir pkg -- --locked
 mkdir -p rust/browser-dist rust/bench-results
 bun build rust/tests/suite.ts --target browser --format esm --outfile rust/browser-dist/suite.mjs
 node rust/tests/node-run.mjs
@@ -114,7 +397,7 @@ comparison is a controlled speedup. See the workflow artifacts for results.
 For the Godot verification project on Linux:
 
 ```sh
-cargo build --release --manifest-path rust/Cargo.toml -p track-layout-godot
+cargo build --locked --release --manifest-path rust/Cargo.toml -p track-layout-godot
 mkdir -p rust/godot-demo/addons/track-layout/bin rust/godot-demo/.godot
 cp rust/target/release/libtrack_layout_godot.so rust/godot-demo/addons/track-layout/bin/
 echo res://addons/track-layout/track-layout.gdextension > rust/godot-demo/.godot/extension_list.cfg
@@ -122,7 +405,8 @@ godot --headless --path rust/godot-demo --script res://smoke.gd
 ```
 
 On macOS and Windows build the corresponding native library and place it in
-the same addon bin directory; those platforms are not validated by this POC.
-A Godot game can copy the addon and call `ClassDB.instantiate("TrackLayoutRust")`.
+the same addon bin directory; this workflow doesn't test those platforms, the
+release workflow does.
+A Godot game can copy the addon and use its three classes by name.
 A future combined demo can pass the uniform world (x,y) positions to Earthwork's
 heightfield sampler, and the heights plus ds to its profile solver.
