@@ -5,6 +5,8 @@ use track_layout_core::{
     Crossing, Hit, Joint, LineStyle, OnSegment, Point, Refusal, Segment, SegmentStyle,
 };
 
+const TRACK_STYLES: [&str; 2] = ["ballasted", "slab"];
+
 /// A joint's or segment's number, or `unknown` if it can't be one.
 pub fn number(n: i64, unknown: Refusal) -> Result<u32, Refusal> {
     u32::try_from(n).map_err(|_| unknown)
@@ -31,6 +33,14 @@ fn is_mistake(refusal: Refusal) -> bool {
 pub fn log_mistake(refusal: Refusal) {
     if is_mistake(refusal) {
         godot_error!("TrackGraphRust: {}", refusal.name());
+    }
+}
+
+/// The core refuses such a height as `outOfRange`, which for any other height
+/// is no mistake in the app.
+pub fn log_non_finite_height(metres: f64) {
+    if !metres.is_finite() {
+        godot_error!("TrackGraphRust: the height is not a finite number");
     }
 }
 
@@ -154,14 +164,20 @@ fn set_some<V: ToGodot>(dictionary: &mut VarDictionary, key: &str, value: Option
     }
 }
 
-/// Reads a style, with the default for whatever is absent or of the wrong type.
+/// Reads a style, with the default for whatever is absent, unknown or of the
+/// wrong type. The core stores the track style and catenary side as they are,
+/// so those are checked here.
 pub fn read_style(dictionary: &VarDictionary) -> SegmentStyle {
     let default = SegmentStyle::default();
     let flag = |key: &str| dictionary.get(key)?.try_to::<bool>().ok();
     SegmentStyle {
-        track_style: text(dictionary, "trackStyle").unwrap_or(default.track_style),
+        track_style: text(dictionary, "trackStyle")
+            .filter(|name| TRACK_STYLES.contains(&name.as_str()))
+            .unwrap_or(default.track_style),
         electrified: flag("electrified").unwrap_or(default.electrified),
-        catenary_side: whole(dictionary, "catenarySide").and_then(|side| side.try_into().ok()),
+        catenary_side: whole(dictionary, "catenarySide")
+            .filter(|side| matches!(side, 1 | -1))
+            .map(|side| side as i8),
         bed: flag("bed").unwrap_or(default.bed),
         bed_width: real(dictionary, "bedWidth").or(default.bed_width),
         line_style: dictionary

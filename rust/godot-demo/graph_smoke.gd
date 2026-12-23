@@ -132,6 +132,11 @@ static func settings(failures: Array[String]) -> void:
 	check(failures, "style with wrong values", graph.new_segment_style, {
 		"trackStyle": "ballasted", "electrified": false, "bed": true, "bedWidth": 1.0, "lineStyle": {"width": 8.0},
 	})
+	for side: int in [0, 5, -2]:
+		graph.new_segment_style = {"trackStyle": "banana", "catenarySide": side}
+		check(failures, "unknown track style and side %d" % side, graph.new_segment_style, {"trackStyle": "ballasted", "electrified": false, "bed": false})
+	graph.new_segment_style = {"trackStyle": "ballasted", "catenarySide": 1}
+	check(failures, "known track style and side", graph.new_segment_style, {"trackStyle": "ballasted", "electrified": false, "bed": false, "catenarySide": 1})
 	graph.new_segment_style = {"bed": 1, "bedWidth": 9.0, "lineStyle": "bridge"}
 	check(failures, "style without a bed", graph.new_segment_style, {"trackStyle": "ballasted", "electrified": false, "bed": false})
 

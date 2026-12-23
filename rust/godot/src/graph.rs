@@ -75,6 +75,7 @@ impl TrackGraphRust {
         let joint = Self::edit(this, |graph, _| {
             graph.create_joint([x, y], [tangent_x, tangent_y], elevation)
         });
+        convert::log_non_finite_height(elevation);
         convert::reply(joint.map(|n| vdict! { "ok": true, "joint": n }))
     }
 
@@ -108,6 +109,9 @@ impl TrackGraphRust {
                 let segment = convert::number(segment, Refusal::UnknownSegment)?;
                 graph.split_segment(segment, t, protected)
             });
+            // The core reports a split last, and nothing can be queued behind it
+            // while the borrow lasts. After a refusal this is some older change,
+            // which the reply doesn't look at.
             this.queue_changes();
             (split, this.undelivered.back().cloned())
         };
@@ -139,6 +143,7 @@ impl TrackGraphRust {
             let joint = convert::number(joint, Refusal::UnknownJoint)?;
             graph.set_joint_elevation(joint, metres, protected)
         });
+        convert::log_non_finite_height(metres);
         convert::reply(moved.map(|()| vdict! { "ok": true }))
     }
 
