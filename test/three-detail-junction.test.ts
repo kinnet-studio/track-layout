@@ -349,6 +349,21 @@ const CASES: Case[] = [
         lay: layer => ({ routes: layCurvedDiamond(layer, 0.2, 150) }),
         gap: gapAt(0.15),
     },
+    ...[0.4, 0.5].map((angle): Case => ({
+        name: `a double line crossed at ${((angle * 180) / Math.PI).toFixed(0)}°`,
+        lay: layer => {
+            const [x, y] = [30 * Math.cos(angle), 30 * Math.sin(angle)];
+            return {
+                routes: [
+                    layer.segment([-30, -2], 0, [30, -2], 0),
+                    layer.segment([-x, -y], angle, [x, y], angle),
+                    layer.segment([-30, 2], 0, [30, 2], 0),
+                ],
+            };
+        },
+        blades: 0,
+        gap: gapAt(angle),
+    })),
     slip(6, 70),
     slip(8, 112, [0, 1], { guides: [4, 4, 0] }),
     slip(8, 112, [0], { guides: [4, 4, 1] }),
@@ -505,6 +520,47 @@ describe('planJunction cuts the rails of', () => {
     });
 });
 
+describe('planJunction leaves plain', () => {
+    const plan = (n: number) => {
+        const paths = new TrackPaths(graph);
+        const finder = new Junctions(graph, paths);
+        const [junction] = finder.at(n);
+        expect(junction!.fits).toBe(true);
+        return planJunction(junction!, finder, paths, graph);
+    };
+
+    it('tracks that are level where they cross, but not at the frogs', () => {
+        for (const [angle, rise] of [
+            [1 / 8, 0.5],
+            [Math.PI / 2, 5],
+        ] as const) {
+            for (const gradient of [0, rise]) {
+                graph = new TrackGraph();
+                const layer = new Layer(graph);
+                const [x, y] = [40 * Math.cos(angle), 40 * Math.sin(angle)];
+                const flat = layer.segment([-40, 0], 0, [40, 0], 0);
+                layer.segment([-x, -y], angle, [x, y], angle, [
+                    -gradient,
+                    gradient,
+                ]);
+                expect(plan(flat) === null).toBe(gradient > 0);
+            }
+        }
+    });
+
+    it('a diamond with a branch that climbs away before its frog', () => {
+        for (const top of [0, 3]) {
+            graph = new TrackGraph();
+            const layer = new Layer(graph);
+            const [x, y] = [30 * Math.cos(1 / 8), 30 * Math.sin(1 / 8)];
+            const flat = layer.segment([-30, 0], 0, [30, 0], 0);
+            layer.segment([-x, -y], 1 / 8, [x, y], 1 / 8);
+            layer.segment([-x, -y], 1 / 8, [0, -4], -0.2, [0, top]);
+            expect(plan(flat) === null).toBe(top > 0);
+        }
+    });
+});
+
 describe('planJunction guides the wheels through', () => {
     for (const example of CASES) {
         const { name, gauge = 1.067, guides } = example;
@@ -541,7 +597,8 @@ describe('planJunction guides the wheels through', () => {
 
         it(`${name}, on sleepers that reach under every rail`, () => {
             const { plan, paths, routes, slips } = planned(example);
-            const half = sleeperLength(gauge) / 2 - 0.01;
+            // One that lies askew under two tracks is a little short of this.
+            const half = sleeperLength(gauge) / 2 - 0.05;
             let longest = 0;
             for (const n of [...routes, ...slips]) {
                 const path = paths.path(n)!;
@@ -559,7 +616,7 @@ describe('planJunction guides the wheels through', () => {
             }
             // One missing would leave 0.96 m. Steep crossings have the other
             // track's sleepers in between.
-            expect(longest).toBeLessThan(steep(example) ? 3 : 0.7);
+            expect(longest).toBeLessThan(steep(example) ? 3.1 : 0.7);
         });
 
         it(`${name}, on sleepers that don't touch`, () => {

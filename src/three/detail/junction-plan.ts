@@ -16,7 +16,7 @@ import type { Junction, Junctions } from './junctions.js';
 import { type Hand, LEFT, RIGHT, STEP, bend } from './rail-shape.js';
 import type { PathPoint } from './segment-path.js';
 import type { RailRow } from './track-mesh.js';
-import type { TrackPaths } from './track-paths.js';
+import { LEVEL, type TrackPaths } from './track-paths.js';
 import {
     type JointSide,
     type PlannedPlate,
@@ -54,8 +54,12 @@ export type JunctionPlan = {
 const DIVERGED = 0.25;
 /** A shorter bit of rail, cut at both ends, is left out (m). */
 const LEAST_RAIL = 0.3;
+/** Rails nearer than this to each other share their space (m). */
+const MEETS = 0.15;
 /** A longer break in a rail isn't a frog's (m). */
 const MOST_BREAK = 2.5;
+/** How far a rail may stray from its worked-out shape, to be drawn with less (m). */
+const THIN = 0.001;
 /** An open blade's throw, or the most of it that there is room for (m). */
 const THROWS = [BLADE.throw, 0.12, 0.09, 0.065];
 /** The least space between an open blade and any other rail (m). */
@@ -96,7 +100,11 @@ export function* planningJunction(
         );
     }
     yield;
-    cutSquare(junction, tracks);
+    if (!cutSquare(junction, tracks)) return null;
+    for (const edge of edges) {
+        if (!isLevel(edge)) return null;
+        yield;
+    }
     yield* layBlades(tracks, paths, graph);
     for (const edge of edges) {
         if (!mendBreaks(edge)) return null;
@@ -116,19 +124,39 @@ export function* planningJunction(
             { rails: spans, sleepers: under.get(n) ?? [] },
         ])
     );
+    for (const rail of rails) rail.rows = thin(rail.rows);
     return { rails, plates: guides.plates, sleepers, claims };
 }
 
-/** Cut the rails of tracks that cross steeply square across, both ways. */
-function cutSquare(junction: Junction, tracks: readonly Track[]): void {
+/** Whether every rail that `edge` meets is at its height there. */
+function isLevel(edge: Edge): boolean {
+    return edge.others.every(other => {
+        const { from, to } = other.track.span;
+        const passes = edge.passes(other);
+        return passes.every((found, k) => {
+            if (found === null || found.s < from || found.s > to) return true;
+            const last = passes[k - 1] ?? found;
+            const crosses = last.d > 0 !== found.d > 0;
+            if (Math.abs(found.d) > MEETS && !crosses) return true;
+            const rise = other.at(found.s).z - edge.at(edge.grid[k]!).z;
+            return Math.abs(rise) <= LEVEL;
+        });
+    });
+}
+
+/**
+ * Cut the rails of tracks that cross steeply square across, both ways. False
+ * if any of them meet at different heights.
+ */
+function cutSquare(junction: Junction, tracks: readonly Track[]): boolean {
     for (const { a, b, sa, sb } of junction.crossings) {
         const on = (n: number, s: number) =>
             tracks.find(
                 t => t.segment === n && within(s, t.span.from, t.span.to)
             )!;
         const [first, second] = [on(a, sa), on(b, sb)];
-        const p = first.chain.at(sa);
-        const q = second.chain.at(sb);
+        const p = first.at(sa);
+        const q = second.at(sb);
         if (Math.abs(p.hx * q.hx + p.hy * q.hy) >= SQUARE) continue;
         for (const [track, s, other, so] of [
             [first, sa, second, sb],
@@ -136,15 +164,22 @@ function cutSquare(junction: Junction, tracks: readonly Track[]): void {
         ] as const) {
             for (const edge of [track.left, track.right]) {
                 edge.steep.add(other);
-                for (const face of [other.left, other.right])
-                    edge.cuts.push(squareCut(edge, s, face, so));
+                for (const face of [other.left, other.right]) {
+                    const cut = squareCut(edge, s, face, so);
+                    if (cut === null) return false;
+                    edge.cuts.push(cut);
+                }
             }
         }
     }
+    return true;
 }
 
-/** The part of `edge`, near `s`, in the way of wheels on `face`, near `so`. */
-function squareCut(edge: Edge, s: number, face: Edge, so: number): Span {
+/**
+ * The part of `edge`, near `s`, in the way of wheels on `face`, near `so`.
+ * Null where they are at different heights.
+ */
+function squareCut(edge: Edge, s: number, face: Edge, so: number): Span | null {
     let p = edge.at(s);
     let q = face.at(so);
     for (let k = 0; k < 6; k++) {
@@ -154,6 +189,7 @@ function squareCut(edge: Edge, s: number, face: Edge, so: number): Span {
         p = edge.at(p.s + (dx * q.hy - dy * q.hx) / cross);
         q = face.at(q.s + (dx * p.hy - dy * p.hx) / cross);
     }
+    if (Math.abs(p.z - q.z) > LEVEL) return null;
     // The flangeway runs from the face to its gauge side: along the rail and
     // across it, for both sides of the head.
     const along = -(q.fx * p.hx + q.fy * p.hy);
@@ -429,7 +465,7 @@ function cutRails(edge: Edge, graph: TrackGraph): PlannedRail[] {
             {
                 kind: blade === null ? 'closure' : 'blade',
                 segment: track.segment,
-                rows: thin(rows),
+                rows,
                 caps,
                 ...(blade !== null && { open: blade.throw > 0 }),
             },
@@ -438,15 +474,17 @@ function cutRails(edge: Edge, graph: TrackGraph): PlannedRail[] {
 }
 
 /** The rows that matter: the rest lie on straight lines between them. */
-function thin<Row extends RailRow & { s: number }>(rows: Row[]): RailRow[] {
+function thin(rows: RailRow[]): RailRow[] {
     const keep = new Set([0, rows.length - 1]);
     const split = (a: number, b: number) => {
-        let worst = 0.0005;
-        let at = -1;
         const [p, q] = [rows[a]!, rows[b]!];
+        const [dx, dy] = [q.x - p.x, q.y - p.y];
+        const square = dx * dx + dy * dy;
+        let worst = THIN;
+        let at = -1;
         for (let i = a + 1; i < b; i++) {
             const r = rows[i]!;
-            const u = (r.s - p.s) / (q.s - p.s);
+            const u = ((r.x - p.x) * dx + (r.y - p.y) * dy) / square;
             const stray = Math.max(
                 ...(['x', 'y', 'z', 'width', 'drop'] as const).map(key =>
                     Math.abs(r[key] - p[key] - (q[key] - p[key]) * u)
@@ -463,5 +501,5 @@ function thin<Row extends RailRow & { s: number }>(rows: Row[]): RailRow[] {
         split(at, b);
     };
     split(0, rows.length - 1);
-    return rows.filter((_, i) => keep.has(i)).map(({ s: _, ...row }) => row);
+    return rows.filter((_, i) => keep.has(i));
 }
