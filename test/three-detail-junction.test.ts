@@ -1,15 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 
-import { sleeperLength } from '../src/three/detail/dims.js';
+import { SLEEPER_WIDTH, sleeperLength } from '../src/three/detail/dims.js';
 import {
     type JunctionPlan,
     planJunction,
 } from '../src/three/detail/junction-plan.js';
 import { type Junction, Junctions } from '../src/three/detail/junctions.js';
 import { TrackPaths } from '../src/three/detail/track-paths.js';
-import type { PlannedRail } from '../src/three/detail/turnout.js';
+import type {
+    PlannedRail,
+    PlannedSleeper,
+} from '../src/three/detail/turnout.js';
 import { TrackGraph } from '../src/tracks/track.js';
-import { along, blocked, breaks } from './junction-check.js';
+import { Cover, blocked, breaks } from './junction-check.js';
 import {
     Layer,
     layCurvedDiamond,
@@ -347,11 +350,11 @@ const CASES: Case[] = [
         gap: gapAt(0.15),
     },
     slip(6, 70),
-    slip(8, 112),
-    slip(8, 112, [0]),
+    slip(8, 112, [0, 1], { guides: [4, 4, 0] }),
+    slip(8, 112, [0], { guides: [4, 4, 1] }),
     slip(8, 112, [1]),
     slip(10, 200),
-    slip(9, 190, [0, 1], { gauge: 1.435 }),
+    slip(9, 190, [0, 1], { gauge: 1.435, guides: [4, 4, 2] }),
     slip(9, 190, [0], { gauge: 1.435 }),
     // No room for the slip's blades to open: its joints are outside the frogs.
     slip(8, 200, [0, 1], { open: 0, blades: undefined, gap: 1.2 }),
@@ -371,6 +374,7 @@ const CASES: Case[] = [
         blades: 8,
         open: 4,
         gap: gapAt(0.1),
+        guides: [12, 12, 2],
     },
 ];
 
@@ -500,5 +504,114 @@ describe('planJunction cuts the rails of', () => {
         }
     });
 });
-void along;
-void sleeperLength;
+
+describe('planJunction guides the wheels through', () => {
+    for (const example of CASES) {
+        const { name, gauge = 1.067, guides } = example;
+
+        if (guides !== undefined) {
+            const [wings, guards, checks] = guides;
+            it(`${name}, with ${wings} wing, ${guards} guard and ${checks} check rails`, () => {
+                const { plan } = planned(example);
+                expect(ofKind(plan, 'wing')).toHaveLength(wings);
+                expect(ofKind(plan, 'guard')).toHaveLength(guards);
+                expect(ofKind(plan, 'check')).toHaveLength(checks);
+                expect(plan.plates).toHaveLength(wings / 2);
+            });
+        }
+
+        it(`${name}, by rails that stand clear of each other`, () => {
+            const { plan } = planned(example);
+            const guiding = plan.rails.filter(r =>
+                ['wing', 'guard', 'check'].includes(r.kind)
+            );
+            const all = new Cover(plan.rails);
+            for (const rail of guiding) {
+                // A wing rail starts at the end of the rail it carries on.
+                const rows =
+                    rail.kind === 'wing' ? rail.rows.slice(2) : rail.rows;
+                for (const { x, y, fx, fy } of rows) {
+                    for (const d of [0.005, 0.0325, 0.06]) {
+                        const there = all.at(x + fx * d, y + fy * d);
+                        expect(there.filter(r => r !== rail)).toEqual([]);
+                    }
+                }
+            }
+        });
+
+        it(`${name}, on sleepers that reach under every rail`, () => {
+            const { plan, paths, routes, slips } = planned(example);
+            const half = sleeperLength(gauge) / 2 - 0.01;
+            for (const n of [...routes, ...slips]) {
+                const path = paths.path(n)!;
+                for (const { from, to } of plan.claims.get(n)!.sleepers) {
+                    let last = from;
+                    for (let s = from; s <= to; s += 0.05) {
+                        const p = path.at(s);
+                        const ends = [half, -half].map(d => ({
+                            x: p.x - p.hy * d,
+                            y: p.y + p.hx * d,
+                        }));
+                        if (ends.every(q => plan.sleepers.some(k => on(k, q))))
+                            last = s;
+                        // Steep crossings have the other track's in between.
+                        const gap = steep(example) ? 2.6 : 0.85;
+                        expect(s - last).toBeLessThan(gap);
+                    }
+                }
+            }
+        });
+
+        it(`${name}, on sleepers that don't touch`, () => {
+            const { sleepers } = planned(example).plan;
+            const corners = sleepers.map(outline);
+            sleepers.forEach((a, i) => {
+                for (let j = i + 1; j < sleepers.length; j++) {
+                    const b = sleepers[j]!;
+                    expect(corners[j]!.some(p => on(a, p))).toBe(false);
+                    expect(corners[i]!.some(p => on(b, p))).toBe(false);
+                }
+            });
+        });
+    }
+
+    it('a slip on a gradient, with sleepers that rise with it', () => {
+        const up = { heights: [0.5, 0.5] as [number, number] };
+        const layer = new Layer(graph);
+        const [a] = layDiamond(layer, 1 / 8, up);
+        const paths = new TrackPaths(graph);
+        const finder = new Junctions(graph, paths);
+        const [junction] = finder.at(a);
+        const plan = planJunction(junction!, finder, paths, graph)!;
+        const z = plan.sleepers.map(s => s.z);
+        expect(Math.min(...z)).toBeCloseTo(0.5, 5);
+        expect(Math.max(...z)).toBeCloseTo(0.5, 5);
+    });
+});
+
+const steep = ({ name }: Case) => /at (3[5-9]|[4-9]\d)/.test(name);
+
+/** Whether a point is on a sleeper, seen from above. */
+function on({ from, to }: PlannedSleeper, { x, y }: { x: number; y: number }) {
+    const long = Math.hypot(to.x - from.x, to.y - from.y);
+    const [ux, uy] = [(to.x - from.x) / long, (to.y - from.y) / long];
+    const [dx, dy] = [x - from.x, y - from.y];
+    const along = dx * ux + dy * uy;
+    return (
+        along > 0 &&
+        along < long &&
+        Math.abs(-dx * uy + dy * ux) < SLEEPER_WIDTH / 2
+    );
+}
+
+/** Points round a sleeper's edge, and along its middle. */
+function outline({ from, to }: PlannedSleeper): { x: number; y: number }[] {
+    const long = Math.hypot(to.x - from.x, to.y - from.y);
+    const [ux, uy] = [(to.x - from.x) / long, (to.y - from.y) / long];
+    return Array.from({ length: 21 }, (_, i) => i / 20).flatMap(u =>
+        [-0.119, 0, 0.119].map(d => ({
+            x: from.x + (to.x - from.x) * u - uy * d,
+            y: from.y + (to.y - from.y) * u + ux * d,
+        }))
+    );
+}

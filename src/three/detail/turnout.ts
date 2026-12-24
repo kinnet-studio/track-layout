@@ -51,7 +51,7 @@ export type TurnoutBranch = {
 };
 
 export type PlannedRail = {
-    kind: 'stock' | 'blade' | 'closure' | 'vee' | 'wing' | 'guard';
+    kind: 'stock' | 'blade' | 'closure' | 'vee' | 'wing' | 'guard' | 'check';
     /** The branch whose wheels it guides. */
     segment: number;
     rows: RailRow[];
@@ -61,7 +61,7 @@ export type PlannedRail = {
     open?: boolean;
 };
 
-type Vec3 = [number, number, number];
+export type Vec3 = [number, number, number];
 
 /** The floor of a frog's flangeways, between its wing rails. */
 export type PlannedPlate = { left: Vec3[]; right: Vec3[] };
@@ -94,8 +94,8 @@ const MAX_REACH = 160;
 /** The most the branches' heights may differ at a frog (m). */
 const MAX_STEP_UP = 0.05;
 /** A wing rail runs on until the V is this wide (m), within limits (m). */
-const WING_SPREAD = 0.17;
-const WING_MAX = 5;
+export const WING_SPREAD = 0.17;
+export const WING_MAX = 5;
 /** How far a planed rail reaches into the one it lies against (m). */
 const LAP = 0.001;
 /** The least length of rail between one frog's nose and the next's throat (m). */
