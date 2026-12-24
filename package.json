@@ -1,6 +1,6 @@
 {
     "name": "@kinnet-studio/track-layout",
-    "version": "0.18.0",
+    "version": "0.19.0",
     "description": "Railway track layout model: a Bezier track graph with junctions and elevation, stations and platforms, and save/load.",
     "license": "MIT",
     "repository": {
