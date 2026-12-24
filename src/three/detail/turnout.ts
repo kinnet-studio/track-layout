@@ -637,16 +637,18 @@ function branchesAt(
     return found;
 }
 
-/** Whether `segment` leaves `joint` by a turnout's branches. */
-function branchesFrom(
+/** The side of `joint` where `segment` is a turnout's branch, if it is one. */
+export function turnoutSideOf(
     graph: TrackGraph,
     joint: number,
     segment: number
-): boolean {
-    return (['tangent', 'reverseTangent'] as const).some(side => {
+): JointSide | null {
+    for (const side of ['tangent', 'reverseTangent'] as const) {
         const branches = branchesAt(graph, joint, side);
-        return branches.length > 1 && branches.some(b => b.segment === segment);
-    });
+        if (branches.length > 1 && branches.some(b => b.segment === segment))
+            return side;
+    }
+    return null;
 }
 
 /**
@@ -675,9 +677,10 @@ export function readTurnout(
             path,
             gauge: data.gauge,
             slab: data.trackStyle === 'slab',
-            limit: branchesFrom(graph, far, segment)
-                ? path.length / 2
-                : path.length,
+            limit:
+                turnoutSideOf(graph, far, segment) === null
+                    ? path.length
+                    : path.length / 2,
         });
     }
     return planTurnout(branches);

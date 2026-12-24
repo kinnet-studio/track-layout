@@ -93,7 +93,9 @@ export type TrackView3DOptions = {
  * It shows the track straight down, lined up with the board camera given to
  * `setTopDown`, or, between `enterOrbit` and `leaveOrbit`, from a perspective
  * camera the user turns with `OrbitControls` on the canvas. While orbiting, a
- * see-through ground plane with a 100 m grid lies at 0 m around the layout.
+ * see-through ground plane with a 100 m grid lies at 0 m around the layout, and
+ * the track near the camera is drawn in detail. The detail is built over a few
+ * frames, so the view keeps rendering until it is done.
  *
  * The view adds its lights and the ground to the scene, and takes them out on
  * `dispose`. The scene itself stays the caller's to dispose.
@@ -273,6 +275,7 @@ export class TrackView3D {
         controls.removeEventListener('change', this._onOrbitChange);
         controls.dispose();
         this._controls = null;
+        this._scene.clearDetail();
         this._ground.visible = false;
         this.requestRender();
     }
@@ -306,12 +309,14 @@ export class TrackView3D {
         this._needsRender = false;
         const orbiting = this.orbiting;
         const camera = orbiting ? this._orbitCamera : this._topDownCamera;
+        const building = orbiting && this._scene.updateDetail(camera.position);
         const materials = this._scene.materials;
         materials.update(camera, this._heightCss);
         materials.setDetailVisible(
             orbiting || view.zoomLevel >= DETAILED_TRACK_ZOOM
         );
         this._renderer.render(this._scene.scene, camera);
+        if (building) this.requestRender();
         return true;
     }
 

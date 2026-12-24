@@ -1,6 +1,7 @@
-import { Box3, type BufferGeometry, Scene } from 'three';
+import { Box3, type BufferGeometry, Scene, type Vector3 } from 'three';
 
 import type { TrackGraph } from '../tracks/track.js';
+import { TrackDetail } from './detail/track-detail.js';
 import { buildSegmentGeometries, segmentShapeOf } from './geometry.js';
 import { TrackMaterials } from './materials.js';
 import { type BatchHandle, SegmentBatch } from './segment-batch.js';
@@ -48,6 +49,10 @@ type SegmentEntry = {
  * A segment's surface is drawn twice, as ballast or slab and again as
  * sleepers, from one copy of the geometry in each batch. The materials are
  * shared by every segment and freed only by `dispose`.
+ *
+ * Between `updateDetail` and `clearDetail` two more meshes hold detailed track
+ * around the camera, which the materials show in place of the simple rails and
+ * sleepers there.
  */
 export class TrackScene {
     readonly scene = new Scene();
@@ -58,6 +63,8 @@ export class TrackScene {
     private readonly _entries = new Map<number, SegmentEntry>();
     private readonly _listeners = new Set<() => void>();
     private readonly _unsubscribes: Array<() => void>;
+    /** Set from the first `updateDetail` to `clearDetail`. */
+    private _detail: TrackDetail | null = null;
     private _disposed = false;
 
     constructor(private readonly _graph: TrackGraph) {
@@ -104,6 +111,29 @@ export class TrackScene {
         return box;
     }
 
+    /**
+     * Draw detailed track around a perspective camera at `camera`, in scene
+     * coordinates. Call it before each render; it returns whether there is
+     * more to build, for the next frame.
+     *
+     * @internal TrackView3D calls it while orbiting.
+     */
+    updateDetail(camera: Vector3): boolean {
+        if (this._disposed) return false;
+        this._detail ??= new TrackDetail(
+            this._graph,
+            this.materials,
+            this.scene
+        );
+        return this._detail.update(camera, this._boxes());
+    }
+
+    /** @internal Free the detailed track. */
+    clearDetail(): void {
+        this._detail?.dispose();
+        this._detail = null;
+    }
+
     /** Calls `listener` after any segment is added, rebuilt or removed. */
     onChange(listener: () => void): () => void {
         this._listeners.add(listener);
@@ -116,6 +146,7 @@ export class TrackScene {
         if (this._disposed) return;
         this._disposed = true;
         for (const off of this._unsubscribes) off();
+        this.clearDetail();
         for (const part of PART_NAMES) {
             const batch = this._batches[part];
             batch.mesh.removeFromParent();
@@ -129,12 +160,14 @@ export class TrackScene {
     private _rebuild(n: number): void {
         if (this._disposed) return;
         this._build(n);
+        this._detail?.segmentChanged(n);
         this._notify();
     }
 
     private _remove(n: number): void {
         if (this._disposed) return;
         if (!this._discard(n)) return;
+        this._detail?.segmentChanged(n);
         this._notify();
     }
 
@@ -178,6 +211,10 @@ export class TrackScene {
             if (handle) this._batches[part].remove(handle);
         }
         return true;
+    }
+
+    private *_boxes(): Generator<readonly [number, Box3]> {
+        for (const [n, { box }] of this._entries) yield [n, box];
     }
 
     private _notify(): void {
