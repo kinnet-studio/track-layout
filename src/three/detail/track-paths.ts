@@ -78,12 +78,7 @@ export class TrackPaths {
     forget(changed: Iterable<number>): Set<number> {
         const moved = new Set(changed);
         const touched = new Set(moved);
-        for (const n of moved) {
-            this._paths.delete(n);
-            this._reversed.delete(n);
-            this._samples.delete(n);
-            this._crossings.delete(n);
-        }
+        this.drop(moved);
         for (const [n, crossings] of this._crossings) {
             if (crossings.some(c => moved.has(c.a) || moved.has(c.b)))
                 touched.add(n);
@@ -95,6 +90,16 @@ export class TrackPaths {
             if (!moved.has(n)) this._crossings.delete(n);
         }
         return touched;
+    }
+
+    /** Forget the `changed` segments, but not what others know of them. */
+    drop(changed: Iterable<number>): void {
+        for (const n of changed) {
+            this._paths.delete(n);
+            this._reversed.delete(n);
+            this._samples.delete(n);
+            this._crossings.delete(n);
+        }
     }
 
     /** Forget everything. */

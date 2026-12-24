@@ -134,9 +134,9 @@ export class TrackDetail {
     /**
      * Build and drop detail for a camera at `camera`, where a pixel covers
      * `pixel` metres of what is a metre away. Whether more is left to build
-     * for the next frame.
+     * for the next frame. It builds for `share` of the usual time.
      */
-    update(camera: Vector3, pixel: number): boolean {
+    update(camera: Vector3, pixel: number, share = 1): boolean {
         this._forgetChanged();
         const fine = COARSE.pixel / pixel;
         const work: Work[] = [];
@@ -176,7 +176,11 @@ export class TrackDetail {
         const since = now - (this._building ?? now);
         const until =
             now +
-            Math.min(BUILD.most, Math.max(BUILD.least, BUILD.share * since));
+            share *
+                Math.min(
+                    BUILD.most,
+                    Math.max(BUILD.least, BUILD.share * since)
+                );
         while (work.length + tooFine.length > 0) {
             const next = (work.pop() ?? tooFine.pop())!;
             if (next.piece !== undefined) {

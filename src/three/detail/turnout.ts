@@ -705,7 +705,10 @@ export function branchesAt(
     const found: { segment: number; far: number }[] = [];
     for (const far of at.direction[side]) {
         const segment = at.connections.get(far);
-        if (segment !== undefined) found.push({ segment, far });
+        if (segment === undefined) continue;
+        // While a layout loads, its joints are there before its segments.
+        if (graph.trackCurveManager.getTrackSegment(segment) === null) continue;
+        found.push({ segment, far });
     }
     return found;
 }

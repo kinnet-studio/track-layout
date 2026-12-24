@@ -1,10 +1,10 @@
 import { PointCal } from '@ue-too/math';
 
 import { TrackSegmentDrawData } from '../index.js';
+import type { TerrainSampler } from '../shared/terrain.js';
 import { ballastHalfWidth } from './geometry-utils.js';
 
-/** Terrain height at a world position. */
-export type TerrainSampler = { getHeight(x: number, y: number): number };
+export type { TerrainSampler };
 
 export type TunnelEntranceEdgePoint = { x: number; y: number };
 

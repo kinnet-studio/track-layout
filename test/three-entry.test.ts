@@ -3,8 +3,12 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import * as three from '../src/three/index.js';
-// Type-only exports: the typecheck fails if either goes missing.
-import type { BoardView, TrackView3DOptions } from '../src/three/index.js';
+// Type-only exports: the typecheck fails if any goes missing.
+import type {
+    BoardView,
+    TerrainSampler,
+    TrackView3DOptions,
+} from '../src/three/index.js';
 import { filesUnder, importsOf } from './import-scan.js';
 
 const pkg = JSON.parse(
@@ -27,7 +31,8 @@ describe('three entry point', () => {
             viewPortWidth: 1,
             viewPortHeight: 1,
         };
-        expect(options && view).toBeTruthy();
+        const ground: TerrainSampler = { getHeight: () => 0 };
+        expect(options && view && ground).toBeTruthy();
     });
 
     it('imports nothing from pixi.js, src/pixi or @ue-too/being', () => {
