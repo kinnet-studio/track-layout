@@ -20,6 +20,8 @@ export type DeckSide = {
     /** The heights of the deck's top and the girder's underside there. */
     top: number;
     under: number;
+    /** The track that a joined deck goes on under. */
+    next?: { segment: number; s: number };
 };
 
 /** One side of an embankment at a point of a track. */
@@ -62,6 +64,7 @@ export function deckSide(
         reach: limit.at + LAP,
         top: (top + other.top) / 2,
         under: (under + other.under) / 2,
+        next: { segment: limit.segment, s: limit.s },
     };
 }
 
