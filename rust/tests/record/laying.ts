@@ -332,9 +332,9 @@ export class Laying extends Session {
             slack[`events[${i}][1].splitT`] =
                 this.tolerance / lengths.get(oldSegmentNumber)!;
         });
-        const segment = events.findLast(
-            ([kind]) => kind === 'add'
-        )![1] as number;
+        const segment = events
+            .filter(([kind]) => kind === 'add')
+            .at(-1)![1] as number;
         const { t0Joint, t1Joint } = this.segment(segment)!;
         this.done(
             'commit',

@@ -1,6 +1,7 @@
 import { Box3, type BufferGeometry, Scene, type Vector3 } from 'three';
 
 import type { TerrainSampler } from '../shared/terrain.js';
+import type { SegmentEnd, SegmentHeights } from '../tracks/height-profile.js';
 import type { TrackGraph } from '../tracks/track.js';
 import { TrackDetail } from './detail/track-detail.js';
 import { buildSegmentGeometries, segmentShapeOf } from './geometry.js';
@@ -43,18 +44,21 @@ const SIMPLE_PARTS: readonly PartName[] = [
 /** @internal Where a segment is drawn: its handle in each batch it uses. */
 export type SegmentParts = Readonly<Partial<Record<PartName, BatchHandle>>>;
 
-/** One segment's handles, and the box the bounds sum. */
+/** What is drawn of a segment, and the box the bounds sum. */
 type SegmentEntry = {
     parts: SegmentParts;
     box: Box3;
+    joints: readonly [number, number];
+    heights: SegmentHeights;
 };
 
 /**
  * A three.js `Scene` kept in step with a `TrackGraph`: one `BatchedMesh` per
- * part, shared by every segment, named `batch:<part>`. A segment is added,
- * rebuilt and removed in them as the graph's segment events fire. Every mesh
- * stays at an identity transform; the geometry is already in scene
- * coordinates (x, -y, height).
+ * part, shared by every segment, named `batch:<part>`. It follows the graph's
+ * segment events before it is next rendered or asked for its bounds. An edit
+ * can change the slope at a segment's joints, and with it the segments beyond
+ * them, which are drawn anew too. Every mesh stays at an identity transform;
+ * the geometry is already in scene coordinates (x, -y, height).
  *
  * A segment's surface is drawn twice, as ballast or slab and again as
  * sleepers, from one copy of the geometry in each batch. The materials are
@@ -72,6 +76,10 @@ export class TrackScene {
 
     private readonly _batches: Record<PartName, SegmentBatch>;
     private readonly _entries = new Map<number, SegmentEntry>();
+    /** Segments added, changed or removed since they were last built. */
+    private readonly _changed = new Set<number>();
+    /** Joints whose slope may have changed. */
+    private readonly _joints = new Set<number>();
     private readonly _listeners = new Set<() => void>();
     private readonly _unsubscribes: Array<() => void>;
     /** Set from the first `updateDetail` to `clearDetail`. */
@@ -95,18 +103,21 @@ export class TrackScene {
         this._batches = batches as Record<PartName, SegmentBatch>;
         const manager = _graph.trackCurveManager;
         for (const n of manager.livingEntities) this._build(n);
+        const change = (n: number) => this._change(n);
         this._unsubscribes = [
-            manager.onAddTrackSegment(n => this._rebuild(n)),
-            manager.onRemoveTrackSegment(n => this._remove(n)),
+            manager.onAddTrackSegment(change),
+            manager.onRemoveTrackSegment(change),
             manager.onSegmentStyleChanged(({ segmentNumber }) =>
-                this._rebuild(segmentNumber)
+                change(segmentNumber)
             ),
-            manager.onSegmentElevationChanged(n => this._rebuild(n)),
+            manager.onSegmentElevationChanged(change),
         ];
+        this.scene.onBeforeRender = () => this._follow();
     }
 
     /** @internal For tests; not part of the API. */
     batchOf(part: PartName): SegmentBatch {
+        this._follow();
         return this._batches[part];
     }
 
@@ -116,11 +127,15 @@ export class TrackScene {
      * @internal For tests; not part of the API, and may change.
      */
     partsOf(segment: number): SegmentParts | undefined {
+        this._follow();
         return this._entries.get(segment)?.parts;
     }
 
     /** The layout's extent in scene coordinates; empty for no track. */
     bounds(): Box3 {
+        // Slopes at the joints change nothing here: track between them stays
+        // within their heights.
+        this._buildChanged();
         const box = new Box3();
         for (const entry of this._entries.values()) box.union(entry.box);
         return box;
@@ -164,6 +179,7 @@ export class TrackScene {
      */
     updateDetail(camera: Vector3, pixel = 0): boolean {
         if (this._disposed) return false;
+        this._follow();
         this._detail ??= new TrackDetail(
             this._graph,
             this.materials,
@@ -203,7 +219,10 @@ export class TrackScene {
             this._showSimple(parts, true);
     }
 
-    /** Calls `listener` after any segment is added, rebuilt or removed. */
+    /**
+     * Calls `listener` after any segment is added, changed or removed. The edit
+     * may still be going on, so render after it, in the next frame say.
+     */
     onChange(listener: () => void): () => void {
         this._listeners.add(listener);
         return () => {
@@ -222,24 +241,54 @@ export class TrackScene {
             batch.dispose();
         }
         this._entries.clear();
+        this._changed.clear();
+        this._joints.clear();
         this._listeners.clear();
         this.materials.dispose();
     }
 
-    private _rebuild(n: number): void {
+    private _change(n: number): void {
         if (this._disposed) return;
-        this._build(n);
+        this._changed.add(n);
         this._detail?.segmentChanged(n);
         this._structures?.segmentChanged(n);
         this._notify();
     }
 
-    private _remove(n: number): void {
-        if (this._disposed) return;
-        if (!this._discard(n)) return;
-        this._detail?.segmentChanged(n);
-        this._structures?.segmentChanged(n);
-        this._notify();
+    /** Build what has changed. An edit may still be going on. */
+    private _buildChanged(): void {
+        for (const n of this._changed) {
+            this._touch(n);
+            this._build(n);
+            this._touch(n);
+        }
+        this._changed.clear();
+    }
+
+    /** The slope at segment `n`'s joints, as it is drawn, may be another now. */
+    private _touch(n: number): void {
+        for (const joint of this._entries.get(n)?.joints ?? [])
+            this._joints.add(joint);
+    }
+
+    /**
+     * Follow the edits since the last time. Not while one goes on: the graph
+     * notifies before it has connected a new segment to its joints.
+     */
+    private _follow(): void {
+        this._buildChanged();
+        for (const joint of this._joints) {
+            const at = this._graph.getJoint(joint);
+            for (const n of at?.connections.values() ?? []) {
+                const drawn = this._entries.get(n)?.heights;
+                const now = this._graph.getSegmentHeights(n);
+                if (!drawn || !now || sameTrack(drawn, now)) continue;
+                this._build(n);
+                this._detail?.segmentChanged(n);
+                this._structures?.segmentChanged(n);
+            }
+        }
+        this._joints.clear();
     }
 
     /** Replace segment `n`'s parts with fresh ones, or just drop them if the segment is gone. */
@@ -248,7 +297,8 @@ export class TrackScene {
         const segment =
             this._graph.trackCurveManager.getTrackSegmentWithJoints(n);
         if (!segment) return;
-        const shape = segmentShapeOf(segment);
+        const heights = this._graph.getSegmentHeights(n)!;
+        const shape = segmentShapeOf(segment, heights);
         const built = buildSegmentGeometries(shape);
         const slab = shape.trackStyle === 'slab';
         const placements: Array<[PartName, BufferGeometry]> = [
@@ -269,19 +319,19 @@ export class TrackScene {
             if (geometry.boundingBox) box.union(geometry.boundingBox);
             geometry.dispose();
         }
-        this._entries.set(n, { parts, box });
+        const joints = [segment.t0Joint, segment.t1Joint] as const;
+        this._entries.set(n, { parts, box, joints, heights });
     }
 
-    /** Take segment `n` out of its batches; whether it was in them. */
-    private _discard(n: number): boolean {
+    /** Take segment `n` out of its batches, if it is in them. */
+    private _discard(n: number): void {
         const entry = this._entries.get(n);
-        if (!entry) return false;
+        if (!entry) return;
         this._entries.delete(n);
         for (const part of PART_NAMES) {
             const handle = entry.parts[part];
             if (handle) this._batches[part].remove(handle);
         }
-        return true;
     }
 
     private _showSimple(parts: SegmentParts, visible: boolean): void {
@@ -298,6 +348,18 @@ export class TrackScene {
     private _notify(): void {
         for (const listener of [...this._listeners]) listener();
     }
+}
+
+/** Whether a segment runs the same with either heights. */
+function sameTrack(a: SegmentHeights, b: SegmentHeights): boolean {
+    if (a.from !== b.from || a.to !== b.to) return false;
+    // Level track never bends.
+    if (a.from === a.to) return true;
+    return sameEnd(a.start, b.start) && sameEnd(a.end, b.end);
+}
+
+function sameEnd(a?: SegmentEnd, b?: SegmentEnd): boolean {
+    return a?.slope === b?.slope && a?.room === b?.room;
 }
 
 /** How far the farthest corner of `box` is from `p`. */

@@ -1,7 +1,10 @@
 import type { BCurve } from '@ue-too/curve';
 
-import { getElevationAtT } from '../../tracks/utils.js';
-import { unitTangent } from '../geometry.js';
+import {
+    HeightProfile,
+    type SegmentHeights,
+} from '../../tracks/height-profile.js';
+import { lengthTable, parameterAt, unitTangent } from '../geometry.js';
 
 /** A point on a track's centreline, in scene coordinates. */
 export type PathPoint = {
@@ -18,9 +21,6 @@ export type PathPoint = {
     slope: number;
 };
 
-const MIN_STEPS = 16;
-const MAX_STEPS = 4096;
-
 /**
  * A segment's centreline by distance, from either end. Every point is on the
  * curve itself; only the distances come from a table of about one-metre steps.
@@ -29,60 +29,42 @@ export class SegmentPath {
     readonly length: number;
     /** Arc length at `i / steps`, from t = 0. */
     private readonly _table: Float64Array;
+    private readonly _profile: HeightProfile;
 
     constructor(
         private readonly _curve: BCurve,
-        private readonly _elevation: { from: number; to: number },
+        heights: SegmentHeights,
         private readonly _reversed = false
     ) {
-        const steps = Math.min(
-            MAX_STEPS,
-            Math.max(MIN_STEPS, Math.ceil(_curve.fullLength))
-        );
-        const table = new Float64Array(steps + 1);
-        let last = _curve.get(0);
-        for (let i = 1; i <= steps; i++) {
-            const p = _curve.get(i / steps);
-            table[i] = table[i - 1]! + Math.hypot(p.x - last.x, p.y - last.y);
-            last = p;
-        }
-        this._table = table;
-        this.length = table[steps]!;
+        this._table = lengthTable(_curve);
+        this.length = this._table[this._table.length - 1]!;
+        this._profile = new HeightProfile(this.length, heights);
+    }
+
+    /** Where its height bends, in order: between them the slope changes evenly. */
+    get bends(): number[] {
+        const { bends } = this._profile;
+        return this._reversed
+            ? bends.map(s => this.length - s).reverse()
+            : bends;
     }
 
     at(s: number): PathPoint {
         const along = Math.min(this.length, Math.max(0, s));
-        const t = this._tAt(this._reversed ? this.length - along : along);
+        const from0 = this._reversed ? this.length - along : along;
+        const t = parameterAt(this._table, from0);
         const p = this._curve.get(t);
         const tangent = unitTangent(this._curve, t);
-        const d = this._curve.derivative(t);
-        const speed = Math.hypot(d.x, d.y);
-        const rise = this._elevation.to - this._elevation.from;
         const sign = this._reversed ? -1 : 1;
         return {
             s: along,
             x: p.x,
             y: -p.y,
-            z: getElevationAtT(t, { elevation: this._elevation }),
+            z: this._profile.heightAt(from0),
             hx: sign * tangent.x,
             hy: sign * -tangent.y,
-            slope: speed > 1e-9 ? (sign * rise) / speed : 0,
+            slope: sign * this._profile.slopeAt(from0),
         };
-    }
-
-    private _tAt(s: number): number {
-        const table = this._table;
-        const steps = table.length - 1;
-        let low = 0;
-        let high = steps;
-        while (high - low > 1) {
-            const middle = (low + high) >> 1;
-            if (table[middle]! <= s) low = middle;
-            else high = middle;
-        }
-        const step = table[high]! - table[low]!;
-        const part = step > 0 ? (s - table[low]!) / step : 0;
-        return Math.min(1, Math.max(0, (low + part) / steps));
     }
 }
 
@@ -120,6 +102,10 @@ export function samplePath(
             points.push(b);
         }
     };
-    walk(points[0]!, path.at(to), 0);
+    // A bend can hide between the points that are checked along a long path.
+    for (const s of [...path.bends.filter(s => s > from && s < to), to]) {
+        const last = points[points.length - 1]!;
+        if (s - last.s > 1e-6 || s === to) walk(last, path.at(s), 0);
+    }
     return points;
 }

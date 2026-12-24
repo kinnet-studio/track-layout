@@ -94,6 +94,16 @@ third argument, and the example above lays flat track at 0 m.
   with `setSegmentProtectionCheck`, such as one with a platform). It doesn't
   check the laying rules, so it can leave a junction with a sloped branch.
   A height the joint already has changes nothing.
+- **Between joints.** Track keeps its joints' heights and bends gradually from
+  one gradient to the next, within the steeper segment, where a joint has two
+  segments or more. Level track stays level. Past a bend, a slope is up to a
+  third steeper for a while, until it is back on the straight line between its
+  ends. `graph.getSegmentHeights(n)` gives a segment's heights, and at each end
+  its slope and the room it has to bend in. From its length and
+  those, a `HeightProfile` works out `heightAt(s)` and `slopeAt(s)`, `s`
+  metres from its t = 0. The three.js scene draws track so. The Pixi
+  renderers, seen from above, and `getElevationAtT` go straight from one end's
+  height to the other's.
 - **Reacting to it.** `graph.onSegmentElevationChanged(segmentNumber => ...)`
   fires for each rebuilt segment. The segment's pieces are deleted and added
   again through the usual draw-data events, with no segment add or remove
@@ -404,11 +414,15 @@ needs the optional peer `three`, `>=0.186.1 <0.188`, and imports nothing from Pi
   sleepers, bed, rails and catenary), however many segments there are, so
   three.js handles seven objects a frame whatever the layout's size, and five
   more while a `TrackView3D` orbits. It keeps
-  them in step with the graph's add, remove, style and height events,
-  replacing only the segments that changed.
+  them in step with the graph's add, remove, style and height events: before
+  it is next rendered it replaces the segments that changed, and those next to
+  them that now bend another way. It does so in `scene.onBeforeRender`, so keep
+  that, and render `scene` itself rather than inside another one.
     - `bounds()` gives the layout's extent in scene coordinates.
-    - `onChange(listener)` calls back after any segment is added, rebuilt or
-      removed, and returns a function that stops it.
+    - `onChange(listener)` calls back after any segment is added, changed or
+      removed, and returns a function that stops it. The edit may still be
+      going on, so render after it, in the next frame say, as a
+      `TrackView3D` does.
     - `setGround(sampler)` gives the ground's height, `getHeight(x, y)` in
       metres at a point of the board, for what raised track stands on. Without
       it the ground is flat at 0 m. Call it again when the heights change.

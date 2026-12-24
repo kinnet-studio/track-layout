@@ -547,12 +547,7 @@ const SCRIPTS: Record<string, (s: Session) => void | Promise<void>> = {
         for (let i = 0; i < 10; i++) s.lay([0, i * 20], [60, i * 20]);
         const old = s.segments()[4]!;
         const joint = s.split(old, 0.5)!;
-        if (
-            !s.graph
-                .getJoint(joint)!
-                .connections.values()
-                .some(n => n === old)
-        ) {
+        if (![...s.graph.getJoint(joint)!.connections.values()].includes(old)) {
             throw new Error('the split did not reuse the old number');
         }
         s.look();

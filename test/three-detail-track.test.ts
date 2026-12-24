@@ -90,6 +90,49 @@ describe('SegmentPath', () => {
         expect(q.hy).toBeCloseTo(-p.hy, 6);
     });
 
+    it('bends between slopes, from either end', () => {
+        const heights = {
+            from: 1,
+            to: 3,
+            start: { slope: 0, room: Infinity },
+            end: { slope: 0.01, room: Infinity },
+        };
+        const on = new SegmentPath(bend(), heights);
+        const back = new SegmentPath(bend(), heights, true);
+        expect(on.at(0)).toMatchObject({ z: 1, slope: 0 });
+        expect(on.at(on.length).slope).toBeCloseTo(0.01, 12);
+        expect(back.at(0).slope).toBeCloseTo(-0.01, 12);
+        for (let s = 0; s + 1 <= on.length; s += 3) {
+            const [a, b] = [on.at(s), on.at(s + 1)];
+            expect(b.z - a.z).toBeCloseTo((a.slope + b.slope) / 2, 3);
+            const q = back.at(on.length - s);
+            expect(q.z).toBeCloseTo(a.z, 9);
+            expect(q.slope).toBeCloseTo(0 - a.slope, 9);
+        }
+    });
+
+    it('is sampled where it bends, however long it is', () => {
+        const end = { slope: 0, room: Infinity };
+        const heights = { from: 0, to: 27, start: end, end };
+        const long = new BCurve([
+            { x: 0, y: 0 },
+            { x: 900, y: 0 },
+        ]);
+        for (const reversed of [false, true]) {
+            const path = new SegmentPath(long, heights, reversed);
+            const points = samplePath(path, 0, path.length, 0.01);
+            expect([points[0]!.s, points.at(-1)!.s]).toEqual([0, 900]);
+            for (const [i, b] of points.slice(1).entries()) {
+                const a = points[i]!;
+                expect(b.s).toBeGreaterThan(a.s);
+                const middle = path.at((a.s + b.s) / 2).z;
+                expect(Math.abs((a.z + b.z) / 2 - middle)).toBeLessThan(0.011);
+            }
+            // Only the bends take more than a point or two.
+            expect(points.length).toBeLessThan(24);
+        }
+    });
+
     it('spaces points by arc length', () => {
         const path = new SegmentPath(bend(), FLAT);
         for (let s = 0; s + 1 <= path.length; s += 7) {

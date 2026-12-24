@@ -42,8 +42,11 @@ export class TrackPaths {
         const segment =
             this._graph.trackCurveManager.getTrackSegmentWithJoints(n);
         if (segment === null) return null;
-        const { curve, elevation } = segment;
-        const path = new SegmentPath(curve, elevation, reversed);
+        const path = new SegmentPath(
+            segment.curve,
+            this._graph.getSegmentHeights(n)!,
+            reversed
+        );
         paths.set(n, path);
         return path;
     }

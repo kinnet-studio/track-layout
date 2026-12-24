@@ -12,6 +12,7 @@ import {
     sameDirection,
 } from '@ue-too/math';
 
+import type { SegmentEnd, SegmentHeights } from './height-profile.js';
 import { isValidHeight, roundHeight } from './heights.js';
 import {
     type SegmentStyle,
@@ -1413,6 +1414,69 @@ export class TrackGraph {
         }
         this._drawDataDirty = true;
         return null;
+    }
+
+    /**
+     * A segment's heights at its ends, and how it meets the track it joins
+     * there, for a `HeightProfile`. At a joint every segment has the same
+     * slope: none where one of them is level, or where they rise to different
+     * sides of it, and otherwise that of the gentlest. Segments that part from
+     * there side by side, as in a turnout, bend over the same distance, so
+     * those as steep as each other keep level with each other. An end that
+     * joins nothing is left out. Null if there is no such segment.
+     *
+     * It follows the segments at both joints. While an edit notifies its
+     * listeners not all of them may be there yet.
+     */
+    getSegmentHeights(segmentNumber: number): SegmentHeights | null {
+        const segment =
+            this._trackCurveManager.getTrackSegmentWithJoints(segmentNumber);
+        if (segment === null) return null;
+        const { t0Joint, t1Joint } = segment;
+        const { from, to } = segment.elevation;
+        const start = this._endAt(t0Joint, t1Joint);
+        const end = this._endAt(t1Joint, t0Joint);
+        return {
+            from,
+            to,
+            ...(start && { start }),
+            ...(end && { end: { ...end, slope: 0 - end.slope } }),
+        };
+    }
+
+    /**
+     * How the segment from `joint` to `far` meets the track there, on its way
+     * out from `joint`. Null if fewer than two segments are there.
+     */
+    private _endAt(joint: number, far: number): SegmentEnd | null {
+        const at = this._jointManager.getJoint(joint);
+        if (at === null) return null;
+        const laid: { ahead: boolean; rise: number; length: number }[] = [];
+        for (const [other, number] of at.connections) {
+            const segment =
+                this._trackCurveManager.getTrackSegmentWithJoints(number);
+            // While a layout loads, its joints are there before its segments.
+            if (segment === null) continue;
+            const { curve, elevation, t0Joint } = segment;
+            const length = curve.fullLength;
+            const ahead = at.direction.tangent.has(other);
+            // Per metre along the joint's tangent.
+            const up = elevation.to - elevation.from;
+            const along = (t0Joint === joint) === ahead ? up : 0 - up;
+            laid.push({ ahead, rise: length > 0 ? along / length : 0, length });
+        }
+        if (laid.length < 2) return null;
+        const rises = laid.map(({ rise }) => rise);
+        const [least, most] = [Math.min(...rises), Math.max(...rises)];
+        const slope = least > 0 ? least : most < 0 ? most : 0;
+        const ahead = at.direction.tangent.has(far);
+        const bending = laid.filter(
+            its => its.ahead === ahead && its.rise !== slope
+        );
+        return {
+            slope: ahead ? slope : 0 - slope,
+            room: Math.min(...bending.map(({ length }) => length / 2)),
+        };
     }
 
     /**
