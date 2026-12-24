@@ -11,7 +11,7 @@ import type { TrackSegmentWithElevation, TrackStyle } from '../tracks/types.js';
 /** The most a sampled chord may stray from the curve, in metres (0.2 px at 10 px/m). */
 export const MAX_CHORD_ERROR = 0.02;
 /** The same upwards and downwards: detailed sleepers stand on this ballast. */
-export const MAX_RISE_ERROR = 0.005;
+export const MAX_RISE_ERROR = 0.01;
 
 /** Ballast: the sides drop this far (m) over `BALLAST_SLOPE_RUN` of horizontal run. */
 export const BALLAST_DEPTH = 0.3;

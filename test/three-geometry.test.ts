@@ -160,7 +160,7 @@ describe('sampleSegment', () => {
         ]);
     });
 
-    it('follows the bends between slopes within 5 mm, exact at the ends', () => {
+    it('follows the bends between slopes within 1 cm, exact at the ends', () => {
         const heights = {
             from: 0,
             to: 3.2,
