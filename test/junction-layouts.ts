@@ -23,6 +23,8 @@ export class Layer {
             /** Turns the whole layout (rad), and moves it (m). */
             turn?: number;
             at?: Vec;
+            /** How high segments are laid that aren't given heights. */
+            height?: number;
         } = {}
     ) {}
 
@@ -48,7 +50,7 @@ export class Layer {
         a: number,
         to: Vec,
         b: number,
-        heights: Vec = [0, 0],
+        heights: Vec = [this._options.height ?? 0, this._options.height ?? 0],
         gauge = this._options.gauge ?? 1.067
     ): number {
         const turn = b - a;

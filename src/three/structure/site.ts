@@ -1,0 +1,374 @@
+import type { TerrainSampler } from '../../shared/terrain.js';
+import type { TrackGraph } from '../../tracks/track.js';
+import type { PathPoint, SegmentPath } from '../detail/segment-path.js';
+import { samplePath } from '../detail/segment-path.js';
+import type { FlatBox, TrackPaths } from '../detail/track-paths.js';
+import { BALLAST_DEPTH, SLAB_DEPTH } from '../geometry.js';
+import {
+    ALONGSIDE,
+    CLEAR_ABOVE,
+    DECK,
+    ROOM,
+    SAME_DECK,
+    VIADUCT_FROM,
+} from './dims.js';
+import {
+    type Footing,
+    type FootingRun,
+    footingRuns,
+    groundAt,
+} from './footing.js';
+
+/** Which side of a track, looking along it from its t = 0. */
+export type Hand = 1 | -1;
+
+/** A track's nearest point to somewhere, `away` metres from it. */
+export type Near = PathPoint & { away: number };
+
+/** Where another track gets nearer than one's own, going out to a side. */
+export type Limit = {
+    /** Metres out from the centreline. */
+    at: number;
+    segment: number;
+    s: number;
+    /** Whether the two are at one height, and not just alongside. */
+    level: boolean;
+};
+
+/** The deck, or the embankment's level top, at a point of a track. */
+export type Deck = { kind: Footing; top: number; under: number };
+
+/** How far apart tracks still make a difference to each other (m). */
+const AROUND = 16;
+/** How far an edit to a track reaches: to what is around what is around it (m). */
+const TOUCHED = 24;
+/** The grid that finds the tracks around a place (m). */
+const CELL = 64;
+/** How far the sampled paths may stray (m). */
+const SAMPLE_ERROR = 0.01;
+/** Track that is nearer by no more than this isn't: it only carries on (m). */
+const TOUCH = 0.01;
+
+/**
+ * The tracks and the ground as the structures see them: what each segment
+ * stands on, which others are near, and how far a side reaches before the next
+ * track's begins. Everything is kept until told of a change.
+ */
+export class Site {
+    private _ground: TerrainSampler | null = null;
+    private readonly _boxes = new Map<number, FlatBox>();
+    private readonly _cells = new Map<string, Set<number>>();
+    private readonly _runs = new Map<number, readonly FootingRun[]>();
+    private readonly _lines = new Map<number, readonly PathPoint[]>();
+    private readonly _around = new Map<number, readonly number[]>();
+
+    constructor(
+        readonly graph: TrackGraph,
+        readonly paths: TrackPaths
+    ) {
+        for (const n of graph.trackCurveManager.livingEntities) this._put(n);
+    }
+
+    get ground(): TerrainSampler | null {
+        return this._ground;
+    }
+
+    /** Every footing may be another after this. */
+    set ground(ground: TerrainSampler | null) {
+        this._ground = ground;
+        this._runs.clear();
+    }
+
+    /** The ground's height at a point in scene coordinates. */
+    groundAt(x: number, y: number): number {
+        return groundAt(this._ground, x, y);
+    }
+
+    path(n: number): SegmentPath {
+        return this.paths.path(n)!;
+    }
+
+    /** What segment `n` stands on, from end to end. */
+    runs(n: number): readonly FootingRun[] {
+        let runs = this._runs.get(n);
+        if (runs === undefined) {
+            runs = footingRuns(this.path(n), this._ground);
+            this._runs.set(n, runs);
+        }
+        return runs;
+    }
+
+    footing(n: number, s: number): Footing {
+        const runs = this.runs(n);
+        return (runs.find(({ to }) => s <= to) ?? runs[runs.length - 1]!).kind;
+    }
+
+    /** How far the ballast or the slab goes down from the track's height. */
+    trackDepth(n: number): number {
+        const { trackStyle } =
+            this.graph.trackCurveManager.getTrackSegmentWithJoints(n)!;
+        return trackStyle === 'slab' ? SLAB_DEPTH : BALLAST_DEPTH;
+    }
+
+    /** The deck at `p`, a point of segment `n`. */
+    deck(n: number, p: PathPoint): Deck {
+        const kind = this.footing(n, p.s);
+        const top = p.z - this.trackDepth(n);
+        return { kind, top, under: top - this._girder(n, p, top) };
+    }
+
+    /** The segments that come within `by` metres of segment `n`'s box. */
+    around(n: number): readonly number[] {
+        let around = this._around.get(n);
+        if (around === undefined) {
+            around = [...this.within(this._boxes.get(n)!, AROUND)].filter(
+                other => other !== n
+            );
+            this._around.set(n, around);
+        }
+        return around;
+    }
+
+    /** The segments whose boxes come within `by` metres of `box`. */
+    within(box: FlatBox, by: number): Set<number> {
+        const grown = {
+            min: { x: box.min.x - by, y: box.min.y - by },
+            max: { x: box.max.x + by, y: box.max.y + by },
+        };
+        const found = new Set<number>();
+        for (const cell of cellsOf(grown)) {
+            for (const n of this._cells.get(cell) ?? []) {
+                if (found.has(n)) continue;
+                const { min, max } = this._boxes.get(n)!;
+                if (min.x > grown.max.x || max.x < grown.min.x) continue;
+                if (min.y > grown.max.y || max.y < grown.min.y) continue;
+                found.add(n);
+            }
+        }
+        return found;
+    }
+
+    /** Segment `n`'s nearest point to one in scene coordinates. */
+    nearest(n: number, x: number, y: number): Near {
+        const line = this._line(n);
+        let best = Infinity;
+        let at = 0;
+        let part = 0;
+        for (let i = 0; i + 1 < line.length; i++) {
+            const a = line[i]!;
+            const b = line[i + 1]!;
+            const dx = b.x - a.x;
+            const dy = b.y - a.y;
+            const along = dx * dx + dy * dy;
+            let u = along > 0 ? ((x - a.x) * dx + (y - a.y) * dy) / along : 0;
+            u = u < 0 ? 0 : u > 1 ? 1 : u;
+            const ex = a.x + dx * u - x;
+            const ey = a.y + dy * u - y;
+            const d = ex * ex + ey * ey;
+            if (d < best) {
+                best = d;
+                at = i;
+                part = u;
+            }
+        }
+        const a = line[at]!;
+        const b = line[at + 1]!;
+        const mix = (p: number, q: number) => p + (q - p) * part;
+        const hx = mix(a.hx, b.hx);
+        const hy = mix(a.hy, b.hy);
+        const unit = Math.hypot(hx, hy) || 1;
+        return {
+            s: mix(a.s, b.s),
+            x: mix(a.x, b.x),
+            y: mix(a.y, b.y),
+            z: mix(a.z, b.z),
+            hx: hx / unit,
+            hy: hy / unit,
+            slope: mix(a.slope, b.slope),
+            away: Math.sqrt(best),
+        };
+    }
+
+    /**
+     * Going out from `p` on segment `n` to a side, where another track gets
+     * nearer than `n`, if that is no further than `furthest`. Tracks that are
+     * well above or below, or cross at another height, don't count.
+     */
+    limit(n: number, p: PathPoint, hand: Hand, furthest: number): Limit | null {
+        const nx = -p.hy * hand;
+        const ny = p.hx * hand;
+        let found: Limit | null = null;
+        for (const segment of this.around(n)) {
+            const upTo = found?.at ?? furthest;
+            if (this.nearest(segment, p.x, p.y).away > 2 * upTo) continue;
+            const half = this._halfway(segment, p, nx, ny, upTo);
+            if (half === null) continue;
+            const d = this._abreast(segment, p, nx, ny, half, upTo);
+            if (d === null) continue;
+            const q = this.nearest(segment, p.x + nx * d, p.y + ny * d);
+            const apart = Math.abs(q.z - p.z);
+            const level = apart <= SAME_DECK;
+            if (!level) {
+                if (apart >= CLEAR_ABOVE) continue;
+                if (Math.abs(p.hx * q.hy - p.hy * q.hx) > ALONGSIDE) continue;
+            }
+            const at = level ? d : Math.max(d, DECK.least);
+            if (found === null || at < found.at)
+                found = { at, segment, s: q.s, level };
+        }
+        return found;
+    }
+
+    /**
+     * Take in that segments were added, moved or removed. Returns every
+     * segment whose structures may be others now, those included.
+     */
+    forget(changed: Iterable<number>): Set<number> {
+        const moved = new Set(changed);
+        const touched = new Set(moved);
+        const look = (n: number) => {
+            const box = this._boxes.get(n);
+            if (box === undefined) return;
+            for (const other of this.within(box, TOUCHED)) touched.add(other);
+        };
+        for (const n of moved) {
+            look(n);
+            this._take(n);
+            this._runs.delete(n);
+            this._lines.delete(n);
+        }
+        for (const n of moved) this._put(n);
+        for (const n of moved) look(n);
+        for (const n of touched) this._around.delete(n);
+        return touched;
+    }
+
+    /** How far out along (nx, ny) from `p` segment `n` is as near as `p` is. */
+    private _halfway(
+        n: number,
+        p: PathPoint,
+        nx: number,
+        ny: number,
+        upTo: number
+    ): number | null {
+        // Going out, how much nearer `n` is than `p` only grows.
+        const gap = (d: number) =>
+            this.nearest(n, p.x + nx * d, p.y + ny * d).away - d;
+        if (gap(upTo) >= -TOUCH) return null;
+        let low = 0;
+        let high = upTo;
+        let d = Math.min(upTo, this.nearest(n, p.x, p.y).away / 2);
+        for (let k = 0; k < 40; k++) {
+            const x = p.x + nx * d;
+            const y = p.y + ny * d;
+            const q = this.nearest(n, x, y);
+            const left = q.away - d;
+            if (Math.abs(left) < 1e-4) return d;
+            if (left > 0) low = d;
+            else high = d;
+            if (high - low < 1e-4) break;
+            // As if `n` ran straight on from there.
+            const towards =
+                q.away > 1e-6 ? ((q.x - x) * nx + (q.y - y) * ny) / q.away : 1;
+            const step = 1 + towards > 1e-3 ? left / (1 + towards) : NaN;
+            d += step;
+            if (!(d > low && d < high)) d = (low + high) / 2;
+        }
+        return (low + high) / 2;
+    }
+
+    /**
+     * From where on, going out from `d`, segment `n` has track abreast. Past
+     * its ends its deck is another's, or there is none.
+     */
+    private _abreast(
+        n: number,
+        p: PathPoint,
+        nx: number,
+        ny: number,
+        d: number,
+        upTo: number
+    ): number | null {
+        const q = this.nearest(n, p.x + nx * d, p.y + ny * d);
+        const past = (p.x + nx * d - q.x) * q.hx + (p.y + ny * d - q.y) * q.hy;
+        const { length } = this.path(n);
+        const atEnd = q.s <= 0 ? -past : q.s >= length ? past : 0;
+        if (atEnd <= TOUCH) return d;
+        const speed = nx * q.hx + ny * q.hy;
+        const until = d - past / speed;
+        return until > d && until < upTo ? until : null;
+    }
+
+    /** How deep the girder under `p` is, with the deck's top at `top`. */
+    private _girder(n: number, p: PathPoint, top: number): number {
+        let depth = Math.min(
+            DECK.depth,
+            top - this.groundAt(p.x, p.y) - DECK.offGround
+        );
+        for (const other of this.around(n)) {
+            const line = this._line(other);
+            if (
+                Math.min(line[0]!.z, line[line.length - 1]!.z) >
+                p.z - VIADUCT_FROM
+            )
+                continue;
+            const q = this.nearest(other, p.x, p.y);
+            if (q.away > AROUND || p.z - q.z < VIADUCT_FROM) continue;
+            const beside = Math.max(0, q.away - DECK.half - ROOM.beside);
+            depth = Math.min(
+                depth,
+                Math.max(DECK.shallowest, top - q.z - ROOM.above) +
+                    beside * ROOM.taper
+            );
+        }
+        return Math.max(DECK.shallowest, depth);
+    }
+
+    private _line(n: number): readonly PathPoint[] {
+        let line = this._lines.get(n);
+        if (line === undefined) {
+            const path = this.path(n);
+            line = samplePath(path, 0, path.length, SAMPLE_ERROR);
+            this._lines.set(n, line);
+        }
+        return line;
+    }
+
+    private _put(n: number): void {
+        const segment = this.graph.trackCurveManager.getTrackSegment(n);
+        if (segment === null) return;
+        const { min, max } = segment.AABB;
+        const box = {
+            min: { x: min.x, y: -max.y },
+            max: { x: max.x, y: -min.y },
+        };
+        this._boxes.set(n, box);
+        for (const cell of cellsOf(box)) {
+            const inside = this._cells.get(cell);
+            if (inside === undefined) this._cells.set(cell, new Set([n]));
+            else inside.add(n);
+        }
+    }
+
+    private _take(n: number): void {
+        const box = this._boxes.get(n);
+        if (box === undefined) return;
+        this._boxes.delete(n);
+        for (const cell of cellsOf(box)) {
+            const inside = this._cells.get(cell)!;
+            inside.delete(n);
+            if (inside.size === 0) this._cells.delete(cell);
+        }
+    }
+}
+
+function* cellsOf({ min, max }: FlatBox): Generator<string> {
+    for (let i = Math.floor(min.x / CELL); i <= Math.floor(max.x / CELL); i++) {
+        for (
+            let j = Math.floor(min.y / CELL);
+            j <= Math.floor(max.y / CELL);
+            j++
+        )
+            yield `${i} ${j}`;
+    }
+}
