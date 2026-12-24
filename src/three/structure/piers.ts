@@ -480,22 +480,23 @@ export function addPier(mesh: StructureMesh, pier: Pier, plain = false): void {
     for (const { at, across, along, foot } of columns) {
         const shaft = outline(pier, at, across, along, chamfer);
         const to = beam?.bottom ?? top - (head?.height ?? 0);
-        if (to > foot) addTaper(mesh, shaft, foot, shaft, to);
+        if (to > foot) addTaper(mesh, shaft, foot, shaft, to, top, foot);
         if (head === null) continue;
         const wide = outline(pier, at, head.across, along, chamfer);
-        addTaper(mesh, shaft, to, wide, top);
+        addTaper(mesh, shaft, to, wide, top, top, foot);
     }
     if (beam === null) return;
     const { from, to, bottom } = beam;
     const block = outline(pier, (from + to) / 2, to - from, PIER.along + 0.3);
-    addTaper(mesh, block, bottom, block, top);
+    addTaper(mesh, block, bottom, block, top, top, -Infinity);
     for (const [z, up] of [
         [bottom, -1],
         [top, 1],
     ] as const) {
         mesh.face(
             block.map(([x, y]): Vec3 => [x, y, z]),
-            [0, 0, up]
+            [0, 0, up],
+            top
         );
     }
 }

@@ -12,6 +12,13 @@ import {
     TRACK_TEX_SIZE,
     ballastHalfWidthForGauge,
 } from '../shared/track-dimensions.js';
+import {
+    type StructureScans,
+    StructureTextures,
+    bankLook,
+    girderLook,
+    pierLook,
+} from './structure/surfaces.js';
 
 /** The narrowest the ballast, slab and bed may look on screen, in pixels. */
 export const MIN_TRACK_WIDTH_PX = 2;
@@ -367,7 +374,7 @@ float ballastStones(vec2 ground) {
 type Shader = WebGLProgramParametersWithUniforms;
 
 /** Code added to three's Lambert shader, each part after a stable chunk. */
-type Extension = {
+export type Extension = {
     uniforms: Record<string, IUniform>;
     /** After `#include <common>` in the vertex shader. */
     vertexPars: string;
@@ -379,6 +386,8 @@ type Extension = {
     fragmentPars?: string;
     /** After `#include <color_fragment>`, before lighting reads `diffuseColor`. */
     fragmentMain?: string;
+    /** After `#include <normal_fragment_maps>`, before lighting reads `normal`. */
+    fragmentNormal?: string;
 };
 
 /** Put `code` after three's `#include <chunk>`; throw if three has none. */
@@ -418,6 +427,13 @@ function extend(shader: Shader, extension: Extension): void {
             shader.fragmentShader,
             'color_fragment',
             extension.fragmentMain
+        );
+    }
+    if (extension.fragmentNormal !== undefined) {
+        shader.fragmentShader = after(
+            shader.fragmentShader,
+            'normal_fragment_maps',
+            extension.fragmentNormal
         );
     }
 }
@@ -515,13 +531,14 @@ const POLYGON_OFFSET = {
  * A Lambert material, with `extension` added to its shader. three caches
  * compiled programs by `customProgramCacheKey()`, so materials whose shaders
  * are identical share a `programKey` and three compiles one program for them.
- * `programKey` defaults to `name`.
+ * `programKey` defaults to `name`. An extension given as a function is made only
+ * once the material is first drawn.
  */
 function lambert(
     name: string,
     color: number,
     polygonOffset: number | null,
-    extension?: Extension,
+    extension?: Extension | (() => Extension),
     programKey = name
 ): MeshLambertMaterial {
     const material = new MeshLambertMaterial({ color });
@@ -531,7 +548,11 @@ function lambert(
         material.polygonOffsetUnits = polygonOffset;
     }
     if (extension !== undefined) {
-        material.onBeforeCompile = shader => extend(shader, extension);
+        material.onBeforeCompile = shader =>
+            extend(
+                shader,
+                typeof extension === 'function' ? extension() : extension
+            );
         material.customProgramCacheKey = () => `track-layout:${programKey}`;
     }
     return material;
@@ -644,11 +665,19 @@ export class TrackMaterials {
         nearRails(this.uniforms, RUNNING_COLOR)
     );
 
+    /** The textures that the materials of the structures share. */
+    private readonly structures = new StructureTextures();
     /** The concrete of viaducts, and that of their piers. */
-    readonly girders = lambert('girders', 0xb4b2ab, null);
-    readonly piers = lambert('piers', 0xa3a19a, null);
-    /** Embankments. */
-    readonly banks = lambert('banks', 0x8f9a78, null);
+    readonly girders = lambert('girders', 0xbab7ae, null, () =>
+        girderLook(this.structures)
+    );
+    readonly piers = lambert('piers', 0xaeaba2, null, () =>
+        pierLook(this.structures)
+    );
+    /** Embankments: the grass on them. */
+    readonly banks = lambert('banks', 0x7f9163, null, () =>
+        bankLook(this.structures)
+    );
 
     /** Whether the polygon offsets have their factor; unset until `update`. */
     private offsetFactorOn: boolean | undefined;
@@ -701,6 +730,12 @@ export class TrackMaterials {
 
     dispose(): void {
         for (const material of this.all()) material.dispose();
+        this.structures.dispose();
+    }
+
+    /** Draw the structures with `scans`, or without any. */
+    setScans(scans: StructureScans | null): void {
+        this.structures.use(scans);
     }
 
     private all(): MeshLambertMaterial[] {

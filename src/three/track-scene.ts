@@ -6,6 +6,7 @@ import { TrackDetail } from './detail/track-detail.js';
 import { buildSegmentGeometries, segmentShapeOf } from './geometry.js';
 import { ALL_DETAIL, TrackMaterials } from './materials.js';
 import { type BatchHandle, SegmentBatch } from './segment-batch.js';
+import type { StructureScans } from './structure/surfaces.js';
 import { TrackStructures } from './structure/track-structures.js';
 
 export type PartName =
@@ -136,6 +137,16 @@ export class TrackScene {
         if (this._disposed) return;
         this._ground = ground;
         this._structures?.setGround(ground);
+        this._notify();
+    }
+
+    /**
+     * Photographs of concrete and grass for viaducts and embankments; null for
+     * plain ones, as they are at first. They stay the caller's to dispose of.
+     */
+    setScans(scans: StructureScans | null): void {
+        if (this._disposed) return;
+        this.materials.setScans(scans);
         this._notify();
     }
 

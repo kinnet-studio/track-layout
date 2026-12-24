@@ -239,7 +239,7 @@ describe('TrackView3D while orbiting', () => {
         expect(frames).toBeGreaterThan(20);
         expect(render).toHaveBeenCalledTimes(1 + frames);
         expect(radius()).toBe(150);
-        expect(scene.scene.children).toHaveLength(10);
+        expect(scene.scene.children).toHaveLength(13);
 
         view.leaveOrbit();
         expect(view.renderIfNeeded()).toBe(true);

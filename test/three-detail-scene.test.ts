@@ -118,6 +118,9 @@ describe('TrackScene.updateDetail', () => {
         expect(scene.scene.children.map(c => c.name).slice(7)).toEqual([
             'batch:detailSleepers',
             'batch:detailRails',
+            'batch:girders',
+            'batch:piers',
+            'batch:banks',
         ]);
         expect(radius()).toBe(150);
     });

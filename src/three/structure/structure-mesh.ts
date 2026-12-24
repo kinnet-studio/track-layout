@@ -5,6 +5,7 @@ import { ABUTMENT, DECK, INTO_GROUND } from './dims.js';
 import type { BankSide, DeckSide, Edge } from './sides.js';
 import type { Hand, Site } from './site.js';
 import type { BankStation, DeckStation } from './stations.js';
+import { ALOFT } from './surfaces.js';
 
 export type Vec3 = [number, number, number];
 /** A point of a cross-section: metres out from the track, and its height. */
@@ -13,19 +14,25 @@ type Point = readonly [out: number, z: number];
 /** Where a side moves out this much for each metre along, it is a face of its own. */
 const TAPER = 0.2;
 
+/** How upright the normal of a face is that counts as level. */
+const LEVEL = 0.7;
+
 /** Collects faces into one indexed geometry. */
 export class StructureMesh {
     private readonly _positions: number[] = [];
     private readonly _normals: number[] = [];
+    private readonly _surface: number[] = [];
     private readonly _index: number[] = [];
 
     get empty(): boolean {
         return this._index.length === 0;
     }
 
-    vertex(at: Vec3, normal: Vec3): number {
+    /** `surface` is where on its face it is: `aSurface` in `surfaces.ts`. */
+    vertex(at: Vec3, normal: Vec3, surface: Vec3): number {
         this._positions.push(...at);
         this._normals.push(...normal);
+        this._surface.push(...surface);
         return this._positions.length / 3 - 1;
     }
 
@@ -43,9 +50,29 @@ export class StructureMesh {
         else if (facing < 0) this._index.push(a, c, b);
     }
 
-    /** A flat face through `points`, which go round it, seen from `towards`. */
-    face(points: readonly Vec3[], towards: Vec3): void {
-        const ids = points.map(at => this.vertex(at, towards));
+    /**
+     * A flat face through `points`, which go round it, seen from `towards`.
+     * `crest` and `foot` are the heights that rain runs from and that it
+     * stands at.
+     */
+    face(
+        points: readonly Vec3[],
+        towards: Vec3,
+        crest: number,
+        foot = -Infinity,
+        from = 0
+    ): void {
+        const [first, second] = points as [Vec3, Vec3];
+        const [x, y] = unit([second[0] - first[0], second[1] - first[1], 0]);
+        const level = Math.abs(towards[2]) > LEVEL;
+        const ids = points.map(at => {
+            const [dx, dy] = [at[0] - first[0], at[1] - first[1]];
+            return this.vertex(at, towards, [
+                from + dx * x + dy * y,
+                level ? dx * y - dy * x : crest - at[2],
+                Math.min(ALOFT, at[2] - foot),
+            ]);
+        });
         for (let i = 1; i + 1 < ids.length; i++)
             this.triangle(ids[0]!, ids[i]!, ids[i + 1]!, towards);
     }
@@ -59,6 +86,10 @@ export class StructureMesh {
         geometry.setAttribute(
             'normal',
             new Float32BufferAttribute(this._normals, 3)
+        );
+        geometry.setAttribute(
+            'aSurface',
+            new Float32BufferAttribute(this._surface, 3)
         );
         geometry.setIndex(this._index);
         return geometry;
@@ -96,14 +127,25 @@ function stops(a: Outline, b: Outline): boolean {
     );
 }
 
-/** Join one side's outlines along the track. `hidden` strips show nothing. */
+/**
+ * Join one side's outlines along the track. `hidden` strips show nothing, and
+ * `crest` tells how high rain runs down a strip from.
+ */
 function loft(
     mesh: StructureMesh,
     outlines: readonly Outline[],
     hand: Hand,
-    hidden: (strip: number, a: Outline, b: Outline) => boolean
+    hidden: (strip: number, a: Outline, b: Outline) => boolean,
+    crest: (strip: number, points: readonly Point[]) => number
 ): void {
     const strips = outlines[0]!.points.length - 1;
+    const surface = ({ p, points }: Outline, k: number, end: 0 | 1): Vec3 => {
+        const [from, to] = [points[k]!, points[k + 1]!];
+        const [out, z] = end === 0 ? from : to;
+        const width = Math.hypot(to[0] - from[0], to[1] - from[1]);
+        const level = Math.abs(to[0] - from[0]) > LEVEL * width;
+        return [p.s, level ? hand * out : crest(k, points) - z, ALOFT];
+    };
     for (let k = 0; k < strips; k++) {
         /** The last station's two vertices, if the next face can share them. */
         let last: [number, number] | null = null;
@@ -133,22 +175,30 @@ function loft(
                 beside(b.p, hand, ...b0),
                 beside(b.p, hand, ...b1),
             ];
+            const surfaces: [Vec3, Vec3, Vec3, Vec3] = [
+                surface(a, k, 0),
+                surface(a, k, 1),
+                surface(b, k, 0),
+                surface(b, k, 1),
+            ];
             const towards = (na ?? nb)!;
             if (moves > TAPER * along) {
                 last = null;
                 const normal = faceNormal(corners, towards);
-                const [p, q, r, s] = corners.map(c => mesh.vertex(c, normal));
+                const [p, q, r, s] = corners.map((c, i) =>
+                    mesh.vertex(c, normal, surfaces[i]!)
+                );
                 mesh.triangle(p!, q!, r!, normal);
                 mesh.triangle(q!, s!, r!, normal);
                 continue;
             }
             const [p, q]: [number, number] = last ?? [
-                mesh.vertex(corners[0], towards),
-                mesh.vertex(corners[1], towards),
+                mesh.vertex(corners[0], towards, surfaces[0]),
+                mesh.vertex(corners[1], towards, surfaces[1]),
             ];
             const after = (nb ?? na)!;
-            const r = mesh.vertex(corners[2], after);
-            const s = mesh.vertex(corners[3], after);
+            const r = mesh.vertex(corners[2], after, surfaces[2]);
+            const s = mesh.vertex(corners[3], after, surfaces[3]);
             mesh.triangle(p, q, r, towards);
             mesh.triangle(q, s, r, towards);
             last = nb === null ? null : [r, s];
@@ -248,6 +298,9 @@ function deckOutline(
 }
 /** The strip between the points where a deck's side goes down. */
 const FASCIA = 3;
+/** The strip that is the girder's web, and how much the wing shelters it (m). */
+const WEB = 5;
+const SHELTER = 0.9;
 
 /** The deck with its girder and parapets, over the stretch of `stations`. */
 export function addDeck(
@@ -269,7 +322,9 @@ export function addDeck(
             outlines,
             hand,
             (strip, a, b) =>
-                strip === FASCIA && a.edge === 'joined' && b.edge === 'joined'
+                strip === FASCIA && a.edge === 'joined' && b.edge === 'joined',
+            (strip, points) =>
+                strip === WEB ? points[5]![1] + SHELTER : points[3]![1]
         );
         const close = ({ p, points }: Outline, way: 1 | -1) => {
             const [middle, inner, innerTop, outerTop, edge, root, corner, low] =
@@ -294,7 +349,8 @@ export function addDeck(
             ]) {
                 mesh.face(
                     part.map(at => beside(p, hand, ...at)),
-                    towards
+                    towards,
+                    outerTop[1]
                 );
             }
         };
@@ -345,22 +401,29 @@ export function addBlock(
     addTaper(mesh, corners, from, corners, to);
     mesh.face(
         corners.map(([x, y]) => [x, y, to]),
-        [0, 0, 1]
+        [0, 0, 1],
+        to
     );
 }
 
-/** The sides between two outlines of as many corners, one over the other. */
+/**
+ * The sides between two outlines of as many corners, one over the other. They
+ * are part of something that goes up to `crest` and stands at `foot`.
+ */
 export function addTaper(
     mesh: StructureMesh,
     lower: readonly (readonly [number, number])[],
     from: number,
     upper: readonly (readonly [number, number])[],
-    to: number
+    to: number,
+    crest = to,
+    foot = from
 ): void {
     const count = lower.length;
     const middle = [0, 1].map(
         k => lower.reduce((sum, corner) => sum + corner[k]!, 0) / count
     );
+    let around = 0;
     for (let i = 0; i < count; i++) {
         const j = (i + 1) % count;
         const [a, b, c, d] = [lower[i]!, lower[j]!, upper[i]!, upper[j]!];
@@ -376,7 +439,14 @@ export function addTaper(
             0,
         ];
         const normal = faceNormal(corners, out);
-        mesh.face([corners[0], corners[1], corners[3], corners[2]], normal);
+        mesh.face(
+            [corners[0], corners[1], corners[3], corners[2]],
+            normal,
+            crest,
+            foot,
+            around
+        );
+        around += Math.hypot(b[0] - a[0], b[1] - a[1]);
     }
 }
 
@@ -407,7 +477,13 @@ export function addBank(
             const points = bankOutline(station, side);
             return { p: station.p, edge, reach, points };
         });
-        loft(mesh, outlines, hand, () => false);
+        loft(
+            mesh,
+            outlines,
+            hand,
+            () => false,
+            (_, points) => points[2]![1]
+        );
         const close = ({ p, points }: Outline, way: 1 | -1) => {
             const [middle, shoulder, foot, wall] = points as [
                 Point,
@@ -424,7 +500,8 @@ export function addBank(
             ] as Point[][]) {
                 mesh.face(
                     part.map(at => beside(p, hand, ...at)),
-                    towards
+                    towards,
+                    middle[1]
                 );
             }
         };

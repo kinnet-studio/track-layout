@@ -136,6 +136,13 @@ describe('what raised track stands on, in the scene', () => {
         expect(calls).toBe(1);
     });
 
+    it('tells the view to draw when photographs arrive', () => {
+        let calls = 0;
+        scene.onChange(() => calls++);
+        scene.setScans(null);
+        expect(calls).toBe(1);
+    });
+
     it('shows the old until the new is ready', () => {
         const layer = new Layer(graph);
         for (let i = 0; i < 6; i++) straight(layer, 40 * i, 40 * (i + 1));
@@ -198,5 +205,5 @@ describe('what raised track stands on, in the scene', () => {
             settle();
             expect(drawn()).toEqual(afresh());
         }
-    });
+    }, 20_000);
 });

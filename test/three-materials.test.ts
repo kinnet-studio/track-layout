@@ -68,6 +68,9 @@ const allParts = (m: TrackMaterials) => [
     m.catenary,
     m.detailSleepers,
     m.detailRails,
+    m.girders,
+    m.piers,
+    m.banks,
 ];
 
 /** The materials whose shaders keep the track at least 2 px wide. */
@@ -184,7 +187,9 @@ describe('TrackMaterials', () => {
         for (const part of parts) {
             expect(part).toBeInstanceOf(MeshLambertMaterial);
         }
-        expect(parts.map(p => p.color.getHex())).toEqual([
+        // 2D has none of what raised track stands on.
+        const track = parts.slice(0, -3);
+        expect(track.map(p => p.color.getHex())).toEqual([
             0x706860, 0xa8a8a0, 0xc0bab0, 0xa09a90, 0x5a5248, 0x6b3a1f,
             0x606060, 0xa8a8a0, 0x6b3a1f,
         ]);
@@ -300,7 +305,7 @@ describe('TrackMaterials', () => {
             part.addEventListener('dispose', () => disposed.push(part));
         }
         m.dispose();
-        expect(disposed).toHaveLength(9);
+        expect(disposed).toHaveLength(12);
         expect(new Set(disposed)).toEqual(new Set(parts));
     });
 });
