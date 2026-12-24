@@ -431,7 +431,9 @@ needs the optional peer `three`, `>=0.186.1 <0.188`, and imports nothing from Pi
       guard rails and long sleepers. It is built over a few frames as the
       camera moves, and freed as the camera leaves it and on `leaveOrbit()`;
       with `autoRender: false`, keep calling `renderIfNeeded()`. Ballast shows
-      its stones up close.
+      its stones up close. Where a pixel covers more than 3 cm (about 29 m
+      from the camera on an 800-pixel-high canvas, twice that at a pixel ratio
+      of 2) rails and sleepers have fewer faces, too small to miss.
     - **Turnouts.** A joint side with two or more tracks is drawn as a
       turnout, worked out from their curves: left, right, wye, curved or
       three-way. The blades lie for the straightest branch, and for the
@@ -439,7 +441,17 @@ needs the optional peer `three`, `>=0.186.1 <0.188`, and imports nothing from Pi
       branch too short for its frog, branches at different heights or gauges,
       or ones that cross each other or never part by a gauge), the branches'
       plain rails overlap.
-      So do the rails of tracks that cross on the level.
+    - **Diamonds and slip switches.** Tracks that cross on the level (heights
+      within 0.05 m), and the turnouts close enough to share sleepers with
+      them, are drawn together from their curves: diamonds at any angle, single
+      and double slips, and scissors crossovers. Rails are cut for each
+      other's flangeways, with V frogs, K crossings, wing, guard and check
+      rails up to 35°, and square cuts above 45°. The blades lie for the
+      straightest tracks and a slip's own stand open, or are drawn closed
+      where its curve starts outside the frogs and leaves them no room. The
+      rails stay plain and overlap where gauges differ, a track is slab, rails
+      meet at different heights, the tracks don't part within 60 m, or more
+      than 60 crossings and turnouts run into one another.
     - **Rendering.** By default a change renders on the next animation
       frame. With `autoRender: false` nothing renders until you call
       `renderIfNeeded()`, for example from another renderer's ticker so

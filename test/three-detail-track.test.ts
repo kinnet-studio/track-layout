@@ -206,3 +206,96 @@ describe('plain detailed track', () => {
         }
     });
 });
+
+describe('coarse detailed track', () => {
+    const path = new SegmentPath(straight(), FLAT);
+    const rows = () => plainRailRows(path, 1, 1.067, 0, 20);
+    const triangles = (g: BufferGeometry) => g.getIndex()!.count / 3;
+
+    it('draws a rail as its top and two sides, as large as the fine one', () => {
+        const [fine, coarse] = [false, true].map(coarse => {
+            const mesh = new DetailMesh({ running: true, coarse });
+            mesh.rail(rows(), true);
+            const g = mesh.build();
+            expectWoundOutward(g);
+            return g;
+        }) as [BufferGeometry, BufferGeometry];
+        expect(triangles(fine)).toBe(22);
+        expect(triangles(coarse)).toBe(6);
+        for (const axis of [0, 1, 2]) {
+            const [a, b] = [fine, coarse].map(g =>
+                vertices(g).map(v => v[axis]!)
+            ) as [number[], number[]];
+            expect(Math.min(...b)).toBeCloseTo(Math.min(...a), 6);
+            expect(Math.max(...b)).toBeCloseTo(Math.max(...a), 6);
+        }
+    });
+
+    it('keeps only the top bright, also where a rail is planed', () => {
+        const mesh = new DetailMesh({ running: true, coarse: true });
+        mesh.rail(
+            rows().map((r, i) => ({ ...r, width: i === 0 ? 0.006 : 0.065 })),
+            true
+        );
+        const g = mesh.build();
+        const bright = g.getAttribute('aRunning');
+        const n = g.getAttribute('normal');
+        const top = vertices(g).map((_, i) => n.getZ(i) > 0.99);
+        expect(top.filter(Boolean)).toHaveLength(4);
+        expect(top.map(Number)).toEqual([...bright.array]);
+    });
+
+    it('closes a rail that ends in the open', () => {
+        const mesh = new DetailMesh({ running: true, coarse: true });
+        mesh.rail(rows(), true, { start: true, end: true });
+        const g = mesh.build();
+        expect(triangles(g)).toBe(6 + 2 * 2);
+        expectWoundOutward(g);
+    });
+
+    it('leaves out the sections that hardly bend a rail', () => {
+        const curve = new SegmentPath(bend(), FLAT);
+        const fine = plainRailRows(curve, 1, 1.067, 0, curve.length);
+        const mesh = new DetailMesh({ running: true, coarse: true });
+        mesh.rail(fine, true);
+        const g = mesh.build();
+        // Two vertices at every section, on each of three faces.
+        const kept = g.getAttribute('position').count / 6;
+        expect(kept).toBeGreaterThan(4);
+        expect(kept).toBeLessThan(fine.length * 0.7);
+        // The running face, along the top's inner edge.
+        const face = vertices(g).filter(
+            (_, i) => g.getAttribute('aRunning').getX(i) === 1 && i % 2 === 0
+        );
+        for (const r of fine) {
+            const off = face.slice(1).map((q, i) => {
+                const p = face[i]!;
+                const [dx, dy] = [q[0] - p[0], q[1] - p[1]];
+                const u =
+                    ((r.x - p[0]) * dx + (r.y - p[1]) * dy) /
+                    (dx * dx + dy * dy);
+                const v = Math.min(1, Math.max(0, u));
+                return Math.hypot(p[0] + dx * v - r.x, p[1] + dy * v - r.y);
+            });
+            expect(Math.min(...off)).toBeLessThan(0.011);
+        }
+    });
+
+    it('draws a sleeper as its top and two long sides', () => {
+        const mesh = new DetailMesh({ coarse: true });
+        addSleeper(mesh, path, 10, 1.067, false);
+        const g = mesh.build();
+        expect(triangles(g)).toBe(6);
+        expectWoundOutward(g);
+        const n = g.getAttribute('normal');
+        const facing = new Set(
+            vertices(g).map((_, i) =>
+                [n.getX(i), n.getY(i), n.getZ(i)]
+                    .map(v => Math.round(v) + 0)
+                    .join(' ')
+            )
+        );
+        // The track runs along x, and so do the faces of a sleeper's sides.
+        expect(facing).toEqual(new Set(['1 0 0', '-1 0 0', '0 0 1']));
+    });
+});

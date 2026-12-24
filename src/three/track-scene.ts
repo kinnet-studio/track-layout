@@ -3,7 +3,7 @@ import { Box3, type BufferGeometry, Scene, type Vector3 } from 'three';
 import type { TrackGraph } from '../tracks/track.js';
 import { TrackDetail } from './detail/track-detail.js';
 import { buildSegmentGeometries, segmentShapeOf } from './geometry.js';
-import { TrackMaterials } from './materials.js';
+import { ALL_DETAIL, TrackMaterials } from './materials.js';
 import { type BatchHandle, SegmentBatch } from './segment-batch.js';
 
 export type PartName =
@@ -28,6 +28,13 @@ const PART_NAMES: readonly PartName[] = [
     'bed',
     'rails',
     'catenary',
+];
+
+/** The parts that the detail around the camera takes the place of. */
+const SIMPLE_PARTS: readonly PartName[] = [
+    'ballastSleepers',
+    'slabSleepers',
+    'rails',
 ];
 
 /** @internal Where a segment is drawn: its handle in each batch it uses. */
@@ -116,22 +123,37 @@ export class TrackScene {
      * coordinates. Call it before each render; it returns whether there is
      * more to build, for the next frame.
      *
+     * `pixel` is how much a pixel of the drawing buffer covers of what is a
+     * metre away (m). The detail is coarser where that is much; with 0 it is
+     * fine everywhere.
+     *
      * @internal TrackView3D calls it while orbiting.
      */
-    updateDetail(camera: Vector3): boolean {
+    updateDetail(camera: Vector3, pixel = 0): boolean {
         if (this._disposed) return false;
         this._detail ??= new TrackDetail(
             this._graph,
             this.materials,
+            () => this._boxes(),
             this.scene
         );
-        return this._detail.update(camera, this._boxes());
+        const more = this._detail.update(camera, pixel);
+        // The materials hide the simple track there, pixel by pixel. Don't
+        // even draw the segments that would vanish altogether.
+        const { uDetailRadius } = this.materials.uniforms;
+        const hidden = ALL_DETAIL * uDetailRadius.value;
+        for (const { parts, box } of this._entries.values())
+            this._showSimple(parts, farthest(box, camera) >= hidden);
+        return more;
     }
 
     /** @internal Free the detailed track. */
     clearDetail(): void {
-        this._detail?.dispose();
+        if (this._detail === null) return;
+        this._detail.dispose();
         this._detail = null;
+        for (const { parts } of this._entries.values())
+            this._showSimple(parts, true);
     }
 
     /** Calls `listener` after any segment is added, rebuilt or removed. */
@@ -213,6 +235,13 @@ export class TrackScene {
         return true;
     }
 
+    private _showSimple(parts: SegmentParts, visible: boolean): void {
+        for (const part of SIMPLE_PARTS) {
+            const handle = parts[part];
+            if (handle) this._batches[part].setVisible(handle, visible);
+        }
+    }
+
     private *_boxes(): Generator<readonly [number, Box3]> {
         for (const [n, { box }] of this._entries) yield [n, box];
     }
@@ -220,4 +249,13 @@ export class TrackScene {
     private _notify(): void {
         for (const listener of [...this._listeners]) listener();
     }
+}
+
+/** How far the farthest corner of `box` is from `p`. */
+function farthest({ min, max }: Box3, p: Vector3): number {
+    return Math.hypot(
+        Math.max(p.x - min.x, max.x - p.x),
+        Math.max(p.y - min.y, max.y - p.y),
+        Math.max(p.z - min.z, max.z - p.z)
+    );
 }

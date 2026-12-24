@@ -8,6 +8,18 @@ import {
     SLEEPER_PITCH,
     sleeperLength,
 } from './dims.js';
+import {
+    type Hand,
+    LEFT,
+    RIGHT,
+    SLEEPER_GAP,
+    STEP,
+    bend,
+    falls,
+    flare,
+    row,
+    stations,
+} from './rail-shape.js';
 import { type PathPoint, SegmentPath } from './segment-path.js';
 import type { RailCaps, RailRow } from './track-mesh.js';
 
@@ -39,7 +51,7 @@ export type TurnoutBranch = {
 };
 
 export type PlannedRail = {
-    kind: 'stock' | 'blade' | 'closure' | 'vee' | 'wing' | 'guard';
+    kind: 'stock' | 'blade' | 'closure' | 'vee' | 'wing' | 'guard' | 'check';
     /** The branch whose wheels it guides. */
     segment: number;
     rows: RailRow[];
@@ -49,7 +61,7 @@ export type PlannedRail = {
     open?: boolean;
 };
 
-type Vec3 = [number, number, number];
+export type Vec3 = [number, number, number];
 
 /** The floor of a frog's flangeways, between its wing rails. */
 export type PlannedPlate = { left: Vec3[]; right: Vec3[] };
@@ -77,25 +89,19 @@ export type TurnoutPlan = {
     claims: Map<number, { rails: number; sleepers: number }>;
 };
 
-/** The spacing of the points the running faces are worked out from (m). */
-const STEP = 0.2;
 /** The most a branch is followed (m); a 1 in 40 turnout fits. */
 const MAX_REACH = 160;
-/** The least space between neighbouring sleepers' ends (m). */
-const SLEEPER_GAP = 0.12;
 /** The most the branches' heights may differ at a frog (m). */
 const MAX_STEP_UP = 0.05;
 /** A wing rail runs on until the V is this wide (m), within limits (m). */
-const WING_SPREAD = 0.17;
-const WING_MAX = 5;
+export const WING_SPREAD = 0.17;
+export const WING_MAX = 5;
 /** How far a planed rail reaches into the one it lies against (m). */
 const LAP = 0.001;
 /** The least length of rail between one frog's nose and the next's throat (m). */
 const MIN_BETWEEN_FROGS = 0.5;
 /** The least space around a guard rail (m). */
 const GUARD_ROOM = 0.05;
-/** Rows are at most this far apart where a rail's shape changes (m). */
-const ROW_STEP = 0.4;
 /**
  * How far a face is carried on straight before the joint (m), for a branch
  * that leaves at a slight angle to its neighbours.
@@ -103,10 +109,6 @@ const ROW_STEP = 0.4;
 const BEFORE_JOINT = 0.25;
 /** How far a branch may stray across its neighbour near the joint (m). */
 const MAX_STRAY = 0.005;
-
-const LEFT = 1;
-const RIGHT = -1;
-type Hand = typeof LEFT | typeof RIGHT;
 
 /** One rail's running face along a branch, at `STEP` spacing. */
 class Face {
@@ -169,63 +171,6 @@ class Face {
     }
 }
 
-/** The first station in `from`…`to` where `value` falls to `level`. */
-function falls(
-    value: (s: number) => number | null,
-    level: number,
-    from: number,
-    to: number
-): number | null {
-    let low = from;
-    for (let s = from; ; s = Math.min(to, s + STEP)) {
-        const v = value(s);
-        if (v === null) return null;
-        if (v <= level) {
-            let high = s;
-            for (let k = 0; k < 24 && high - low > 1e-6; k++) {
-                const middle = (low + high) / 2;
-                const m = value(middle);
-                if (m !== null && m <= level) high = middle;
-                else low = middle;
-            }
-            return high;
-        }
-        if (s >= to) return null;
-        low = s;
-    }
-}
-
-/** Stations from `from` to `to`, evenly spread and at most `ROW_STEP` apart. */
-function stations(from: number, to: number, step = ROW_STEP): number[] {
-    const count = Math.max(1, Math.ceil((to - from) / step));
-    return Array.from(
-        { length: count + 1 },
-        (_, i) => from + ((to - from) * i) / count
-    );
-}
-
-/** A section with its running face `shift` metres left of `p`. */
-function row(
-    p: PathPoint,
-    field: Hand,
-    shift = 0,
-    width: number = RAIL.head,
-    drop = 0
-): RailRow {
-    return {
-        x: p.x - p.hy * shift,
-        y: p.y + p.hx * shift,
-        z: p.z,
-        fx: -p.hy * field,
-        fy: p.hx * field,
-        width,
-        drop,
-    };
-}
-
-/** A tip-loaded blade's bend: 1 at the tip, easing to 0 at the heel. */
-const bend = (u: number) => (2 - 3 * u + u ** 3) / 2;
-
 /** One frog, as seen along one of its two rails. */
 type Crossing = {
     throat: number;
@@ -241,12 +186,6 @@ type Frog = {
     right: Crossing;
     left: Crossing;
 };
-
-/** The distance a wing or guard rail's end flares out at `s`. */
-function flare(s: number, end: number, spread = FROG.flareSpread): number {
-    const u = 1 - Math.abs(end - s) / FROG.flare;
-    return u > 0 ? u * spread : 0;
-}
 
 /**
  * Work out a turnout from its branches, or null where one can't be built:
@@ -726,9 +665,18 @@ function leftToRight(
     };
 }
 
+/** How far on from a joint its straightest branch is told (m). */
+export const STRAIGHT_BY = 10;
+
 /** The branch that strays least from the joint's heading; ties go to the lower number. */
-function straightest(ordered: readonly TurnoutBranch[]): number {
-    const s = Math.min(10, ...ordered.map(b => b.limit));
+export function straightest(
+    ordered: readonly {
+        segment: number;
+        path: Pick<SegmentPath, 'at'>;
+        limit: number;
+    }[]
+): number {
+    const s = Math.min(STRAIGHT_BY, ...ordered.map(b => b.limit));
     const stray = ordered.map(({ path }) => {
         const a = path.at(0);
         const p = path.at(s);
@@ -747,7 +695,7 @@ function straightest(ordered: readonly TurnoutBranch[]): number {
 }
 
 /** The segments leaving `joint` on `side`, by the joint each leads to. */
-function branchesAt(
+export function branchesAt(
     graph: TrackGraph,
     joint: number,
     side: JointSide

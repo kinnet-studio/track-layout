@@ -236,6 +236,9 @@ varying float vRunning;`,
 // ---------------------------------------------------------------------------
 // Near and far
 
+/** How much of the detail's radius is all detail: the simple track mixes in beyond. */
+export const ALL_DETAIL = 0.8;
+
 /**
  * Hand over from the simple rails and sleepers to the detailed ones around the
  * camera. Both sides run this test with the same noise per pixel, so over the
@@ -248,7 +251,8 @@ bool inDetail(float metresAway) {
     if (uDetailRadius <= 0.0) return false;
     float noise = fract(52.9829189 *
         fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-    return noise >= smoothstep(0.8 * uDetailRadius, uDetailRadius, metresAway);
+    float allDetail = ${ALL_DETAIL.toFixed(2)} * uDetailRadius;
+    return noise >= smoothstep(allDetail, uDetailRadius, metresAway);
 }
 `;
 const HIDE_NEAR = /* glsl */ `

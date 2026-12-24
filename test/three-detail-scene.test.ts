@@ -5,6 +5,7 @@ import { readTurnout } from '../src/three/detail/turnout.js';
 import type { SegmentBatch } from '../src/three/segment-batch.js';
 import { TrackScene } from '../src/three/track-scene.js';
 import { TrackGraph } from '../src/tracks/track.js';
+import { Layer, layDiamond, layScissors, laySlip } from './junction-layouts.js';
 
 const EAST = { x: 1, y: 0 };
 const GAUGE = 1.067;
@@ -43,9 +44,9 @@ const camera = (x: number, y = 0, z = 20) => new Vector3(x, y, z);
 const radius = () => scene.materials.uniforms.uDetailRadius.value;
 
 /** Updates until there is nothing left to build. */
-function settle(at: Vector3, ts = scene): number {
+function settle(at: Vector3, ts = scene, pixel?: number): number {
     let updates = 1;
-    while (ts.updateDetail(at)) {
+    while (ts.updateDetail(at, pixel)) {
         updates++;
         expect(updates).toBeLessThan(2000);
     }
@@ -184,6 +185,42 @@ describe('TrackScene.updateDetail', () => {
         expect(drawn()).toEqual(fresh(at));
     });
 
+    it('builds more a frame where frames take long, but not after a rest', () => {
+        for (let i = 0; i < 12; i++) {
+            connect(joint(0, i * 5), joint(400, i * 5));
+        }
+        const at = camera(200, -30);
+        let clock = 0;
+        // Every look at the clock takes a millisecond.
+        const now = spyOn(performance, 'now').mockImplementation(
+            () => (clock += 1)
+        );
+        const built = () => batches()!.rails.stats.liveInstances;
+        /** How much each update builds, when they are `gap` ms apart. */
+        const run = (gap: number): number[] => {
+            scene.clearDetail();
+            const steps: number[] = [];
+            let before = 0;
+            let more = true;
+            while (more) {
+                clock += gap;
+                more = scene.updateDetail(at);
+                steps.push(built() - before);
+                before = built();
+            }
+            return steps;
+        };
+        const quick = run(10);
+        const slow = run(50);
+        const slower = run(5000);
+        now.mockRestore();
+        expect(slow.length).toBeLessThan(quick.length / 2);
+        // There is a limit, so that the view still answers.
+        expect(slower.length).toBeGreaterThan(5);
+        // Nothing was being built before the first.
+        expect(slower[0]).toBe(quick[0]!);
+    });
+
     it('drops detail the camera has left behind', () => {
         connect(joint(0), joint(5000));
         settle(camera(200));
@@ -296,6 +333,184 @@ describe('TrackScene.updateDetail', () => {
     });
 });
 
+describe('coarse detail', () => {
+    /** A pixel covers 3 cm at 30 m. */
+    const PIXEL = 0.001;
+    const FINE = 22 * 2;
+    const COARSE = 6 * 2;
+
+    /** Every stretch of rail: how far it is from `at`, and its triangles. */
+    function stretches(at: Vector3): { away: number; triangles: number }[] {
+        return pieces(batches()!.rails).map(p => {
+            const [x0, y0, z0, x1, y1, z1, indices] = p.split(' ').map(Number);
+            const box = new Box3(
+                new Vector3(x0, y0, z0),
+                new Vector3(x1, y1, z1)
+            );
+            return {
+                // Measured to the ballast's sides, a little beyond the rails.
+                away: box.expandByScalar(1.8).distanceToPoint(at),
+                triangles: indices! / 3,
+            };
+        });
+    }
+
+    it('starts where a pixel covers more than 3 cm', () => {
+        connect(joint(0), joint(600));
+        const at = camera(300, 0, 5);
+        settle(at, scene, PIXEL);
+        const found = stretches(at);
+        expect(found.length).toBeGreaterThan(8);
+        for (const { away, triangles } of found) {
+            if (away < 28) expect(triangles).toBe(FINE);
+            if (away > 32) expect(triangles).toBe(COARSE);
+        }
+        expect(found.some(f => f.triangles === FINE)).toBe(true);
+        expect(found.some(f => f.triangles === COARSE)).toBe(true);
+        expect(radius()).toBe(150);
+    });
+
+    it('starts twice as far away on a screen twice as sharp', () => {
+        connect(joint(0), joint(600));
+        const at = camera(300, 0, 5);
+        const fine = (pixel: number) => {
+            settle(at, scene, pixel);
+            const found = stretches(at).filter(f => f.triangles === FINE);
+            return Math.max(...found.map(f => f.away));
+        };
+        expect(fine(PIXEL)).toBeLessThan(32);
+        const twice = fine(PIXEL / 2);
+        expect(twice).toBeGreaterThan(32);
+        expect(twice).toBeLessThan(62);
+    });
+
+    it('turns fine as the camera nears, and coarse once it is well away', () => {
+        connect(joint(0), joint(600));
+        settle(camera(100, 0, 5), scene, PIXEL);
+        const near = camera(300, 0, 5);
+        settle(near, scene, PIXEL);
+        // Track left behind stays a while, so look only at what shows.
+        const showing = () => stretches(near).filter(f => f.away < 150);
+        const arrived = showing();
+        scene.clearDetail();
+        settle(near, scene, PIXEL);
+        expect(arrived).toEqual(showing());
+        // A little further, nothing changes; further still, it does.
+        const add = spyOn(batches()!.rails, 'add');
+        settle(camera(302, 0, 5), scene, PIXEL);
+        settle(camera(298, 0, 5), scene, PIXEL);
+        settle(near, scene, PIXEL);
+        expect(add).not.toHaveBeenCalled();
+        settle(camera(300, 0, 60), scene, PIXEL);
+        expect(add).toHaveBeenCalled();
+        expect(
+            stretches(near).every(({ triangles }) => triangles === COARSE)
+        ).toBe(true);
+    });
+
+    it('never leaves a gap while it changes', () => {
+        connect(joint(0), joint(600));
+        settle(camera(300, 0, 100), scene, PIXEL);
+        const whole = drawn().rails.length;
+        // Every update stops after one piece of work.
+        let clock = 0;
+        const now = spyOn(performance, 'now').mockImplementation(
+            () => (clock += 1000)
+        );
+        for (const z of [5, 100]) {
+            let updates = 0;
+            while (scene.updateDetail(camera(300, 0, z), PIXEL)) {
+                expect(++updates).toBeLessThan(100);
+                expect(drawn().rails.length).toBeGreaterThanOrEqual(whole);
+                expect(radius()).toBeGreaterThan(100);
+            }
+            expect(updates).toBeGreaterThan(1);
+        }
+        now.mockRestore();
+        expect(radius()).toBe(150);
+    });
+
+    it('draws a double slip with under a third of the triangles', () => {
+        laySlip(new Layer(graph), 8, 112);
+        const at = camera(0, 0, 60);
+        const total = () => batches()!.rails.stats.liveIndices / 3;
+        settle(at);
+        const fine = total();
+        scene.clearDetail();
+        settle(at, scene, PIXEL);
+        expect(total()).toBeLessThan(fine / 3);
+        expect(total()).toBeGreaterThan(fine / 20);
+    });
+});
+
+describe('the simple track under the detail', () => {
+    /** Which simple parts of segment `n` are drawn. */
+    function shown(n: number): string[] {
+        const parts = scene.partsOf(n)!;
+        return (Object.keys(parts) as (keyof typeof parts)[])
+            .filter(part =>
+                scene.batchOf(part).mesh.getVisibleAt(parts[part]!.instanceId)
+            )
+            .sort();
+    }
+    const ALL = ['ballast', 'ballastSleepers', 'rails'];
+
+    it('is not drawn where every bit of it would be hidden', () => {
+        const near = connect(joint(0), joint(60));
+        const across = connect(joint(60), joint(200));
+        const far = connect(joint(400), joint(460));
+        expect([near, across, far].map(shown)).toEqual([ALL, ALL, ALL]);
+        settle(camera(0));
+        expect([near, across, far].map(shown)).toEqual([['ballast'], ALL, ALL]);
+        // The hand-over starts at four fifths of the radius.
+        settle(camera(-90));
+        expect(shown(near)).toEqual(ALL);
+        settle(camera(400));
+        expect([near, across, far].map(shown)).toEqual([ALL, ALL, ['ballast']]);
+        scene.clearDetail();
+        expect([near, across, far].map(shown)).toEqual([ALL, ALL, ALL]);
+    });
+
+    it('shows until the detail over it is built', () => {
+        for (let i = 0; i < 12; i++) {
+            connect(joint(0, i * 5), joint(60, i * 5));
+        }
+        const all = [...graph.trackCurveManager.livingEntities];
+        let clock = 0;
+        const now = spyOn(performance, 'now').mockImplementation(
+            () => (clock += 1000)
+        );
+        const at = camera(30, -30);
+        while (scene.updateDetail(at)) {
+            for (const n of all) {
+                if (shown(n).length > 1) continue;
+                const { ballast } = scene.partsOf(n)!;
+                const box = scene
+                    .batchOf('ballast')
+                    .mesh.getBoundingBoxAt(ballast!.geometryId, new Box3())!;
+                const corners = [box.min.x, box.max.x].flatMap(x =>
+                    [box.min.y, box.max.y].map(y => new Vector3(x, y, 0))
+                );
+                for (const p of corners) {
+                    expect(p.distanceTo(at)).toBeLessThan(0.8 * radius());
+                }
+            }
+        }
+        now.mockRestore();
+        expect(all.map(shown)).toEqual(all.map(() => ['ballast']));
+    });
+
+    it('hides on slab too, and after an edit', () => {
+        const n = connect(joint(0), joint(60));
+        settle(camera(30));
+        expect(shown(n)).toEqual(['ballast']);
+        graph.setSegmentStyle(n, { trackStyle: 'slab' });
+        expect(shown(n)).toEqual(['rails', 'slab', 'slabSleepers']);
+        settle(camera(30));
+        expect(shown(n)).toEqual(['slab']);
+    });
+});
+
 describe('detail after an edit', () => {
     const at = camera(20);
 
@@ -367,4 +582,175 @@ describe('detail after an edit', () => {
         settle(at);
         expect(drawn()).toEqual({ rails: [], sleepers: [] });
     });
+});
+
+/** How many pieces are drawn. */
+const count = (part: 'rails' | 'sleepers', ts = scene) =>
+    drawn(ts)[part].length;
+
+describe('detail of tracks that cross', () => {
+    const at = camera(0);
+
+    it('draws a junction once, in place of the plain track there', () => {
+        const { a, b, slips } = laySlip(new Layer(graph), 8, 112);
+        settle(at);
+        const sets = [...a, ...b, ...slips].length;
+        expect(sets).toBe(8);
+        // The slips are all junction, so only the six others have plain track.
+        const plain = drawn().sleepers.filter(p => {
+            const [x0, , , x1] = p.split(' ').map(Number);
+            return x1! < -8 || x0! > 8;
+        });
+        expect(count('sleepers')).toBe(plain.length + 1);
+        expect(drawn()).toEqual(fresh(at));
+    });
+
+    it("draws a junction's turnouts with it, not again on their own", () => {
+        layScissors(new Layer(graph), 4, 8, 200);
+        settle(at);
+        // Four turnouts and a crossing, all in one.
+        const { _assemblies } = batches() as unknown as {
+            _assemblies: Map<string, unknown>;
+        };
+        expect(_assemblies.size).toBe(1);
+    });
+
+    it('builds a large junction in parts, and drops them all', () => {
+        // A ladder of tracks 3 m apart, crossed by one that runs along it.
+        const layer = new Layer(graph);
+        const tracks = Array.from({ length: 30 }, (_, i) =>
+            layer.segment(
+                [3 * i - 45, -10],
+                Math.PI / 2,
+                [3 * i - 45, 10],
+                Math.PI / 2
+            )
+        );
+        const along = layer.segment([-60, 0], 0, [60, 0], 0);
+        settle(at);
+        const { _assemblies } = batches() as unknown as {
+            _assemblies: Map<string, { pieces: unknown[] }>;
+        };
+        const [junction, ...others] = [..._assemblies.values()];
+        expect(others).toEqual([]);
+        expect(junction!.pieces).toHaveLength(3);
+        expect(drawn()).toEqual(fresh(at));
+        for (const n of [along, ...tracks]) graph.removeTrackSegment(n);
+        settle(at);
+        expect(drawn()).toEqual({ rails: [], sleepers: [] });
+    });
+
+    it('draws the same from whichever side it comes into range', () => {
+        layScissors(new Layer(graph), 4, 8, 200);
+        settle(at);
+        const all = drawn();
+        for (const x of [-250, 250]) {
+            scene.clearDetail();
+            settle(camera(x));
+            settle(at);
+            expect(drawn()).toEqual(all);
+        }
+    });
+
+    it('leaves a bridge and a slab crossing plain', () => {
+        const rails = (heights: [number, number], slab = false) => {
+            graph = new TrackGraph();
+            scene.dispose();
+            scene = new TrackScene(graph);
+            const laid = layDiamond(new Layer(graph), 0.3, { heights });
+            for (const n of slab ? laid : [])
+                graph.setSegmentStyle(n, { trackStyle: 'slab' });
+            settle(at);
+            return count('rails');
+        };
+        // Three stretches each, and the crossing where there is one.
+        expect(rails([0, 0])).toBe(7);
+        expect(rails([0, 6])).toBe(6);
+        expect(rails([0, 0], true)).toBe(6);
+    });
+
+    it('follows a crossing made, moved and unmade without a shared joint', () => {
+        const layer = new Layer(graph);
+        layer.segment([-60, 0], 0, [60, 0], 0);
+        settle(at);
+        const alone = drawn();
+        const over = layer.segment([-40, 5], -0.125, [40, -5], -0.125);
+        settle(at);
+        expect(drawn()).toEqual(fresh(at));
+        const { t0Joint, t1Joint } =
+            graph.trackCurveManager.getTrackSegmentWithJoints(over)!;
+        for (const z of [5, 0]) {
+            for (const joint of [t0Joint, t1Joint])
+                graph.setJointElevation(joint, z);
+            settle(at);
+            expect(drawn()).toEqual(fresh(at));
+        }
+        graph.removeTrackSegment(over);
+        settle(at);
+        expect(drawn()).toEqual(alone);
+    });
+
+    it('takes in, and lets go of, a turnout laid close to a crossing', () => {
+        const layer = new Layer(graph);
+        const [, b] = layDiamond(layer, 0.125);
+        layer.segment([-60, 0], 0, [-20, 0], 0);
+        settle(at);
+        const slip = layer.segment([-12, 1.5], -0.125, [40, -14], -0.3);
+        settle(at);
+        expect(drawn()).toEqual(fresh(at));
+        graph.removeTrackSegment(slip);
+        settle(at);
+        expect(drawn()).toEqual(fresh(at));
+        graph.removeTrackSegment(b);
+        settle(at);
+        expect(drawn()).toEqual(fresh(at));
+    });
+
+    it('stays right through many edits', () => {
+        let seed = 7;
+        const random = () => {
+            seed = (seed * 48271) % 2147483647;
+            return seed / 2147483647;
+        };
+        const pick = <T>(list: readonly T[]) =>
+            list[Math.floor(random() * list.length)]!;
+        const layer = new Layer(graph);
+        laySlip(layer, 8, 112, [0]);
+        // Segments between a few spots, so that many share joints and cross.
+        // None are in line, or two segments could lie on one another.
+        const spots = [-60, -45, -30, 30, 45, 60].flatMap(x =>
+            [-9, -4, 1, 5, 9].map((y): [number, number] => [x, y + x / 97])
+        );
+        const living = () => [...graph.trackCurveManager.livingEntities];
+        let planned = 0;
+        for (let k = 0; k < 80; k++) {
+            const what = living().length < 6 ? 0 : random();
+            if (what < 0.5 && living().length < 14) {
+                const from = pick(spots.filter(([x]) => x < 0));
+                const to = pick(spots.filter(([x]) => x > 0));
+                layer.segment(from, 0, to, 0);
+            } else if (what < 0.75) {
+                graph.removeTrackSegment(pick(living()));
+            } else {
+                const { t0Joint, t1Joint } =
+                    graph.trackCurveManager.getTrackSegmentWithJoints(
+                        pick(living())
+                    )!;
+                graph.setJointElevation(
+                    pick([t0Joint, t1Joint]),
+                    pick([0, 0, 6])
+                );
+            }
+            // Sometimes several edits come between two frames.
+            if (random() < 0.3) continue;
+            settle(at);
+            expect(drawn()).toEqual(fresh(at));
+            const { _assemblies: assemblies } = batches() as unknown as {
+                _assemblies: Map<string, { piece: unknown }>;
+            };
+            for (const [key, { piece }] of assemblies)
+                if (key.includes(' x ') && piece !== null) planned++;
+        }
+        expect(planned).toBeGreaterThan(50);
+    }, 60000);
 });
