@@ -5,6 +5,7 @@ import { readTurnout } from '../src/three/detail/turnout.js';
 import type { SegmentBatch } from '../src/three/segment-batch.js';
 import { TrackScene } from '../src/three/track-scene.js';
 import { TrackGraph } from '../src/tracks/track.js';
+import { Layer, layDiamond, layScissors, laySlip } from './junction-layouts.js';
 
 const EAST = { x: 1, y: 0 };
 const GAUGE = 1.067;
@@ -367,4 +368,140 @@ describe('detail after an edit', () => {
         settle(at);
         expect(drawn()).toEqual({ rails: [], sleepers: [] });
     });
+});
+
+/** How many pieces are drawn. */
+const count = (part: 'rails' | 'sleepers', ts = scene) =>
+    drawn(ts)[part].length;
+
+describe('detail of tracks that cross', () => {
+    const at = camera(0);
+
+    it('draws a junction once, in place of the plain track there', () => {
+        const { a, b, slips } = laySlip(new Layer(graph), 8, 112);
+        settle(at);
+        const sets = [...a, ...b, ...slips].length;
+        expect(sets).toBe(8);
+        // The slips are all junction, so only the six others have plain track.
+        const plain = drawn().sleepers.filter(p => {
+            const [x0, , , x1] = p.split(' ').map(Number);
+            return x1! < -8 || x0! > 8;
+        });
+        expect(count('sleepers')).toBe(plain.length + 1);
+        expect(drawn()).toEqual(fresh(at));
+    });
+
+    it('draws the same from whichever side it comes into range', () => {
+        layScissors(new Layer(graph), 4, 8, 200);
+        settle(at);
+        const all = drawn();
+        for (const x of [-250, 250]) {
+            scene.clearDetail();
+            settle(camera(x));
+            settle(at);
+            expect(drawn()).toEqual(all);
+        }
+    });
+
+    it('leaves a bridge and a slab crossing plain', () => {
+        const rails = (heights: [number, number], slab = false) => {
+            graph = new TrackGraph();
+            scene.dispose();
+            scene = new TrackScene(graph);
+            const laid = layDiamond(new Layer(graph), 0.3, { heights });
+            for (const n of slab ? laid : [])
+                graph.setSegmentStyle(n, { trackStyle: 'slab' });
+            settle(at);
+            return count('rails');
+        };
+        // Three stretches each, and the crossing where there is one.
+        expect(rails([0, 0])).toBe(7);
+        expect(rails([0, 6])).toBe(6);
+        expect(rails([0, 0], true)).toBe(6);
+    });
+
+    it('follows a crossing made, moved and unmade without a shared joint', () => {
+        const layer = new Layer(graph);
+        layer.segment([-60, 0], 0, [60, 0], 0);
+        settle(at);
+        const alone = drawn();
+        const over = layer.segment([-40, 5], -0.125, [40, -5], -0.125);
+        settle(at);
+        expect(drawn()).toEqual(fresh(at));
+        const { t0Joint, t1Joint } =
+            graph.trackCurveManager.getTrackSegmentWithJoints(over)!;
+        for (const z of [5, 0]) {
+            for (const joint of [t0Joint, t1Joint])
+                graph.setJointElevation(joint, z);
+            settle(at);
+            expect(drawn()).toEqual(fresh(at));
+        }
+        graph.removeTrackSegment(over);
+        settle(at);
+        expect(drawn()).toEqual(alone);
+    });
+
+    it('takes in, and lets go of, a turnout laid close to a crossing', () => {
+        const layer = new Layer(graph);
+        const [, b] = layDiamond(layer, 0.125);
+        layer.segment([-60, 0], 0, [-20, 0], 0);
+        settle(at);
+        const slip = layer.segment([-12, 1.5], -0.125, [40, -14], -0.3);
+        settle(at);
+        expect(drawn()).toEqual(fresh(at));
+        graph.removeTrackSegment(slip);
+        settle(at);
+        expect(drawn()).toEqual(fresh(at));
+        graph.removeTrackSegment(b);
+        settle(at);
+        expect(drawn()).toEqual(fresh(at));
+    });
+
+    it('stays right through many edits', () => {
+        let seed = 7;
+        const random = () => {
+            seed = (seed * 48271) % 2147483647;
+            return seed / 2147483647;
+        };
+        const pick = <T>(list: readonly T[]) =>
+            list[Math.floor(random() * list.length)]!;
+        const layer = new Layer(graph);
+        laySlip(layer, 8, 112, [0]);
+        // Segments between a few spots, so that many share joints and cross.
+        // None are in line, or two segments could lie on one another.
+        const spots = [-60, -45, -30, 30, 45, 60].flatMap(x =>
+            [-9, -4, 1, 5, 9].map((y): [number, number] => [x, y + x / 97])
+        );
+        const living = () => [...graph.trackCurveManager.livingEntities];
+        let planned = 0;
+        for (let k = 0; k < 80; k++) {
+            const what = living().length < 6 ? 0 : random();
+            if (what < 0.5 && living().length < 14) {
+                const from = pick(spots.filter(([x]) => x < 0));
+                const to = pick(spots.filter(([x]) => x > 0));
+                layer.segment(from, 0, to, 0);
+            } else if (what < 0.75) {
+                graph.removeTrackSegment(pick(living()));
+            } else {
+                const { t0Joint, t1Joint } =
+                    graph.trackCurveManager.getTrackSegmentWithJoints(
+                        pick(living())
+                    )!;
+                graph.setJointElevation(
+                    pick([t0Joint, t1Joint]),
+                    pick([0, 0, 6])
+                );
+            }
+            // Sometimes several edits come between two frames.
+            if (random() < 0.3) continue;
+            settle(at);
+            expect(drawn()).toEqual(fresh(at));
+            const { _assemblies: assemblies } = batches() as unknown as {
+                _assemblies: Map<string, { piece: unknown }>;
+            };
+            for (const [key, { piece }] of assemblies)
+                if (key.includes(' x ') && piece !== null) planned++;
+        }
+        expect(planned).toBeGreaterThan(50);
+    }, 60000);
 });

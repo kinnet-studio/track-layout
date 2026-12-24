@@ -29,7 +29,8 @@ export class Layer {
     joint([x, y]: Vec, angle: number, height = 0): number {
         const key = `${x.toFixed(4)} ${y.toFixed(4)} ${height}`;
         let joint = this._joints.get(key);
-        if (joint === undefined) {
+        // A joint goes with its last segment.
+        if (joint === undefined || this.graph.getJoint(joint) === null) {
             const { turn = 0 } = this._options;
             joint = this.graph.createNewEmptyJoint(
                 this._world([x, y]),
@@ -65,6 +66,8 @@ export class Layer {
         ];
         const p = this.joint(from, a, heights[0]);
         const q = this.joint(to, b, heights[1]);
+        const known = this.graph.getJoint(p)!.connections.get(q);
+        if (known !== undefined) return known;
         const laid = this._options.backwards
             ? this.graph.connectJoints(q, p, controls.reverse(), gauge)
             : this.graph.connectJoints(p, q, controls, gauge);

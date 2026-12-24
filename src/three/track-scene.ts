@@ -123,9 +123,10 @@ export class TrackScene {
         this._detail ??= new TrackDetail(
             this._graph,
             this.materials,
+            () => this._boxes(),
             this.scene
         );
-        return this._detail.update(camera, this._boxes());
+        return this._detail.update(camera);
     }
 
     /** @internal Free the detailed track. */

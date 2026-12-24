@@ -106,15 +106,20 @@ export class Junctions {
                 }
             }
         }
-        const all = [...items.values()];
+        // In an order that doesn't depend on the seed, so its plan doesn't.
+        const all = [...items.values()].sort((a, b) =>
+            a.key < b.key ? -1 : 1
+        );
         const windows = new Map<number, Span[]>();
-        for (const item of all) {
-            for (const [n, spans] of item.windows) {
-                for (const span of spans) cover(windows, n, span);
+        const segments = new Set(all.flatMap(i => [...i.windows.keys()]));
+        for (const n of [...segments].sort((a, b) => a - b)) {
+            for (const item of all) {
+                for (const span of item.windows.get(n) ?? [])
+                    cover(windows, n, span);
             }
         }
         const junction: Junction = {
-            key: [...items.keys()].sort().join(),
+            key: all.map(i => i.key).join(),
             crossings: all.flatMap(i => i.crossing ?? []),
             turnouts: new Set(
                 all.flatMap(({ turnout: t }) =>

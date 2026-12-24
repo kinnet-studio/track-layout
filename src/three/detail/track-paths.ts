@@ -97,6 +97,14 @@ export class TrackPaths {
         return touched;
     }
 
+    /** Forget everything. */
+    clear(): void {
+        this._paths.clear();
+        this._reversed.clear();
+        this._samples.clear();
+        this._crossings.clear();
+    }
+
     private _sample(n: number): PathPoint[] {
         let points = this._samples.get(n);
         if (points === undefined) {

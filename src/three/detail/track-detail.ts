@@ -3,9 +3,13 @@ import { Box3, type Scene, Vector3 } from 'three';
 import type { TrackGraph } from '../../tracks/track.js';
 import type { TrackMaterials } from '../materials.js';
 import { type BatchHandle, SegmentBatch } from '../segment-batch.js';
+import { type Span, branchesFrom } from './chain.js';
 import { SLEEPER_PITCH, SLEEPER_WIDTH } from './dims.js';
-import { SegmentPath } from './segment-path.js';
+import { planJunction } from './junction-plan.js';
+import { type Junction, Junctions, turnoutKey } from './junctions.js';
+import type { SegmentPath } from './segment-path.js';
 import { DetailMesh, addSleeper, plainRailRows } from './track-mesh.js';
+import { TrackPaths } from './track-paths.js';
 import {
     type JointSide,
     type TurnoutPlan,
@@ -22,27 +26,39 @@ const DROP_RADIUS = 195;
 const STRETCH = 30;
 /** How long one update may go on building (ms). It always builds something. */
 const BUILD_MS = 4;
+/** After an edit to more segments than this, everything is built again. */
+const MANY = 50;
 /** How far track reaches to the sides of its centreline, at most (m). */
 const MARGIN = 2.5;
 
 /** What a piece of detail is worked out from; a change to any of it is one to the piece. */
 type Depends = { segments: Set<number>; joints: Set<number> };
 
-/** The detail built, and dropped, at once: a stretch of a segment, or a turnout. */
+/** The detail built, and dropped, at once: a stretch of a segment, a turnout or a junction. */
 type Piece = {
     box: Box3;
     build: (rails: DetailMesh, sleepers: DetailMesh) => void;
     drawn: { rails?: BatchHandle; sleepers?: BatchHandle } | null;
 };
 
-/** A segment near the camera, cut into stretches between its turnouts. */
-type LaidSegment = { depends: Depends; stretches: Piece[] };
+/** The parts of a segment that a turnout or a junction draws, not the segment. */
+type Claim = { rails: Span[]; sleepers: Span[] };
 
-type Turnout = {
+/** A segment near the camera, cut into stretches of plain track. */
+type LaidSegment = {
     depends: Depends;
-    branches: number[];
-    /** Null where the turnout can't be built, and its branches stay plain. */
-    plan: TurnoutPlan | null;
+    stretches: Piece[];
+    /** The keys of the turnouts and junctions it is a part of. */
+    parts: string[];
+};
+
+/** A turnout, or a junction of tracks that cross. */
+type Assembly = {
+    depends: Depends;
+    /** The laid segments that are a part of it. It goes when there are none. */
+    laid: Set<number>;
+    claims: Map<number, Claim>;
+    /** Null where it can't be built, and its tracks stay plain. */
     piece: Piece | null;
 };
 
@@ -61,15 +77,21 @@ export class TrackDetail {
     readonly sleepers: SegmentBatch;
     readonly rails: SegmentBatch;
     private readonly _laid = new Map<number, LaidSegment>();
-    private readonly _turnouts = new Map<string, Turnout>();
+    private readonly _assemblies = new Map<string, Assembly>();
+    private readonly _paths: TrackPaths;
+    private readonly _junctions: Junctions;
     /** Segments changed since the last update. */
     private readonly _changed = new Set<number>();
 
+    /** `boxes` gives every segment and its box, as they are when it is called. */
     constructor(
         private readonly _graph: TrackGraph,
         private readonly _materials: TrackMaterials,
+        private readonly _boxes: () => Iterable<readonly [number, Box3]>,
         scene: Scene
     ) {
+        this._paths = new TrackPaths(_graph, _boxes);
+        this._junctions = new Junctions(_graph, this._paths);
         const capacity = { vertices: 65536, indices: 131072, instances: 256 };
         this.sleepers = new SegmentBatch(
             _materials.detailSleepers,
@@ -90,13 +112,10 @@ export class TrackDetail {
     }
 
     /**
-     * Build and drop detail for a camera at `camera`, given every segment and
-     * its box. Whether more is left to build for the next frame.
+     * Build and drop detail for a camera at `camera`. Whether more is left to
+     * build for the next frame.
      */
-    update(
-        camera: Vector3,
-        segments: Iterable<readonly [number, Box3]>
-    ): boolean {
+    update(camera: Vector3): boolean {
         this._forgetChanged();
         const work: Work[] = [];
         const consider = (piece: Piece) => {
@@ -108,7 +127,7 @@ export class TrackDetail {
             }
         };
 
-        for (const [n, box] of segments) {
+        for (const [n, box] of this._boxes()) {
             const distance = box.distanceToPoint(camera);
             const laid = this._laid.get(n);
             if (laid === undefined) {
@@ -120,12 +139,8 @@ export class TrackDetail {
                 laid.stretches.forEach(consider);
             }
         }
-        for (const [key, turnout] of this._turnouts) {
-            if (!turnout.branches.some(n => this._laid.has(n))) {
-                this._forgetTurnout(key, turnout);
-            } else if (turnout.piece !== null) {
-                consider(turnout.piece);
-            }
+        for (const { piece } of this._assemblies.values()) {
+            if (piece !== null) consider(piece);
         }
 
         const nearestLast = () => work.sort((a, b) => b.distance - a.distance);
@@ -156,64 +171,105 @@ export class TrackDetail {
             batch.dispose();
         }
         this._laid.clear();
-        this._turnouts.clear();
+        this._assemblies.clear();
         this._changed.clear();
     }
 
     /** Drop everything worked out from a segment that changed. */
     private _forgetChanged(): void {
-        if (this._changed.size === 0) return;
+        const changed = [...this._changed];
+        this._changed.clear();
+        if (changed.length === 0) return;
+        if (this._laid.size === 0 || changed.length > MANY) {
+            for (const n of [...this._laid.keys()]) this._close(n);
+            this._paths.clear();
+            this._junctions.forget();
+            return;
+        }
+        // Crossings come and go on segments that share no joint with the edit.
+        const touched = this._paths.forget(changed);
+        this._junctions.forget();
         const joints = new Set<number>();
-        for (const n of this._changed) {
+        for (const n of changed) {
             const segment =
                 this._graph.trackCurveManager.getTrackSegmentWithJoints(n);
             if (segment === null) continue;
             joints.add(segment.t0Joint);
             joints.add(segment.t1Joint);
         }
-        const stale = (depends: Depends) =>
-            [...depends.segments].some(n => this._changed.has(n)) ||
+        const isStale = (depends: Depends) =>
+            [...depends.segments].some(n => touched.has(n)) ||
             [...depends.joints].some(j => joints.has(j));
-        const branches = new Set<number>();
-        for (const [key, turnout] of this._turnouts) {
-            if (!stale(turnout.depends)) continue;
-            this._forgetTurnout(key, turnout);
-            for (const n of turnout.branches) branches.add(n);
+        const stale = new Set(touched);
+        for (const { depends, claims } of this._assemblies.values()) {
+            if (!isStale(depends)) continue;
+            for (const n of claims.keys()) stale.add(n);
         }
-        for (const [n, laid] of this._laid) {
-            if (branches.has(n) || stale(laid.depends)) this._close(n);
+        for (const [n, { depends }] of this._laid) {
+            if (isStale(depends)) stale.add(n);
         }
-        this._changed.clear();
+        // What is now one junction is laid together.
+        for (const n of [...stale]) {
+            for (const { windows } of this._junctions.at(n)) {
+                for (const other of windows.keys()) stale.add(other);
+            }
+        }
+        for (const n of stale) this._close(n);
     }
 
-    /** Cut segment `n` into pieces, and return them with its new turnouts'. */
+    /** Cut segment `n` into pieces, and return them with its new assemblies'. */
     private _open(n: number): Piece[] {
         const segment =
             this._graph.trackCurveManager.getTrackSegmentWithJoints(n);
-        if (segment === null) return [];
-        const joints = [segment.t0Joint, segment.t1Joint] as const;
-        const path = new SegmentPath(segment.curve, segment.elevation);
+        const path = this._paths.path(n);
+        if (segment === null || path === null) return [];
         const pieces: Piece[] = [];
-        const [start, end] = joints.map(joint => {
-            const side = turnoutSideOf(this._graph, joint, n);
-            if (side === null) return { rails: 0, sleepers: 0 };
-            const known = this._turnouts.get(turnoutKey(joint, side));
-            const turnout = known ?? this._planTurnout(joint, side);
-            // One already known is in the update's work, or drawn.
-            if (known === undefined && turnout.piece !== null) {
-                pieces.push(turnout.piece);
+        const parts: string[] = [];
+        const claimed: Claim = { rails: [], sleepers: [] };
+        const depends = dependsOn(this._graph, [
+            segment.t0Joint,
+            segment.t1Joint,
+        ]);
+        /** Lay the segment as a part of an assembly. Whether it could be. */
+        const join = (key: string, plan: () => Assembly): boolean => {
+            let assembly = this._assemblies.get(key);
+            if (assembly === undefined) {
+                assembly = plan();
+                this._assemblies.set(key, assembly);
+                // One already known is in the update's work, or drawn.
+                if (assembly.piece !== null) pieces.push(assembly.piece);
             }
-            return turnout.plan?.claims.get(n) ?? { rails: 0, sleepers: 0 };
-        }) as [Claim, Claim];
-        const deadEnd = joints.map(
-            joint => this._graph.getJoint(joint)?.connections.size === 1
-        ) as [boolean, boolean];
+            assembly.laid.add(n);
+            parts.push(key);
+            const claim = assembly.claims.get(n);
+            if (assembly.piece !== null && claim !== undefined) {
+                claimed.rails.push(...claim.rails);
+                claimed.sleepers.push(...claim.sleepers);
+            }
+            return assembly.piece !== null;
+        };
+
+        const taken = new Set<string>();
+        for (const junction of this._junctions.at(n)) {
+            if (join(junction.key, () => this._planJunction(junction))) {
+                for (const key of junction.turnouts) taken.add(key);
+            }
+        }
+        for (const joint of depends.joints) {
+            const side = turnoutSideOf(this._graph, joint, n);
+            if (side === null || taken.has(turnoutKey(joint, side))) continue;
+            join(turnoutKey(joint, side), () => this._planTurnout(joint, side));
+        }
 
         const { gauge } = segment;
         const slab = segment.trackStyle === 'slab';
-        const railsFrom = start.rails;
-        const railsTo = path.length - end.rails;
-        const sleepers = evenly(start.sleepers, path.length - end.sleepers);
+        const [deadStart, deadEnd] = [segment.t0Joint, segment.t1Joint].map(
+            joint => this._graph.getJoint(joint)?.connections.size === 1
+        );
+        const plain = between(claimed.rails, path.length);
+        const sleepers = between(claimed.sleepers, path.length).flatMap(
+            ({ from, to }) => evenly(from, to)
+        );
         const count = Math.max(1, Math.ceil(path.length / STRETCH - 1e-6));
         const stretches = Array.from({ length: count }, (_, i): Piece => {
             const from = (path.length * i) / count;
@@ -222,13 +278,14 @@ export class TrackDetail {
                 box: boxAround(path, from, to),
                 drawn: null,
                 build: (rails, supports) => {
-                    const a = Math.max(from, railsFrom);
-                    const b = Math.min(to, railsTo);
-                    const caps = {
-                        start: i === 0 && deadEnd[0],
-                        end: i === count - 1 && deadEnd[1],
-                    };
-                    if (b - a > 1e-3) {
+                    for (const span of plain) {
+                        const a = Math.max(from, span.from);
+                        const b = Math.min(to, span.to);
+                        if (b - a <= 1e-3) continue;
+                        const caps = {
+                            start: a === 0 && deadStart,
+                            end: b === path.length && deadEnd,
+                        };
                         for (const side of [1, -1] as const) {
                             rails.rail(
                                 plainRailRows(path, side, gauge, a, b),
@@ -244,10 +301,7 @@ export class TrackDetail {
                 },
             };
         });
-        this._laid.set(n, {
-            depends: dependsOn(this._graph, joints),
-            stretches,
-        });
+        this._laid.set(n, { depends, stretches, parts });
         pieces.push(...stretches);
         return pieces;
     }
@@ -257,29 +311,70 @@ export class TrackDetail {
         if (laid === undefined) return;
         this._laid.delete(n);
         for (const piece of laid.stretches) this._drop(piece);
+        for (const key of laid.parts) {
+            const assembly = this._assemblies.get(key)!;
+            assembly.laid.delete(n);
+            if (assembly.laid.size > 0) continue;
+            this._assemblies.delete(key);
+            if (assembly.piece !== null) this._drop(assembly.piece);
+        }
     }
 
-    private _planTurnout(joint: number, side: JointSide): Turnout {
+    private _planTurnout(joint: number, side: JointSide): Assembly {
         const at = this._graph.getJoint(joint)!;
         const ends = [...at.direction[side]];
         const plan = readTurnout(this._graph, joint, side);
-        const turnout: Turnout = {
+        const claims = new Map<number, Claim>();
+        for (const { segment, reversed, limit } of branchesFrom(
+            this._graph,
+            this._paths,
+            joint,
+            side
+        )) {
+            const reach = plan?.claims.get(segment);
+            const span = (by = 0): Span[] => [
+                reversed
+                    ? { from: limit - by, to: limit }
+                    : { from: 0, to: by },
+            ];
+            claims.set(segment, {
+                rails: span(reach?.rails),
+                sleepers: span(reach?.sleepers),
+            });
+        }
+        return {
             // A branch's far joint decides how much of it the turnout gets.
             depends: dependsOn(this._graph, [joint, ...ends]),
-            branches: ends.map(end => at.connections.get(end)!),
-            plan,
+            laid: new Set(),
+            claims,
             piece:
                 plan === null
                     ? null
-                    : turnoutPiece(plan, at.connections.size === ends.length),
+                    : assembled(plan, at.connections.size === ends.length),
         };
-        this._turnouts.set(turnoutKey(joint, side), turnout);
-        return turnout;
     }
 
-    private _forgetTurnout(key: string, turnout: Turnout): void {
-        this._turnouts.delete(key);
-        if (turnout.piece !== null) this._drop(turnout.piece);
+    private _planJunction(junction: Junction): Assembly {
+        const curves = this._graph.trackCurveManager;
+        const joints = [...junction.windows.keys()].flatMap(n => {
+            const { t0Joint, t1Joint } = curves.getTrackSegmentWithJoints(n)!;
+            return [t0Joint, t1Joint];
+        });
+        const plan = planJunction(
+            junction,
+            this._junctions,
+            this._paths,
+            this._graph
+        );
+        const none: Claim = { rails: [], sleepers: [] };
+        return {
+            depends: dependsOn(this._graph, joints),
+            laid: new Set(),
+            claims:
+                plan?.claims ??
+                new Map([...junction.windows.keys()].map(n => [n, none])),
+            piece: plan === null ? null : assembled(plan, false),
+        };
     }
 
     private _draw(piece: Piece): void {
@@ -308,10 +403,6 @@ export class TrackDetail {
     }
 }
 
-const turnoutKey = (joint: number, side: JointSide) => `${joint} ${side}`;
-
-type Claim = { rails: number; sleepers: number };
-
 /** The joints, and every segment that meets one of them. */
 function dependsOn(graph: TrackGraph, joints: readonly number[]): Depends {
     const segments = new Set<number>();
@@ -320,6 +411,18 @@ function dependsOn(graph: TrackGraph, joints: readonly number[]): Depends {
         for (const n of connections?.values() ?? []) segments.add(n);
     }
     return { segments, joints: new Set(joints) };
+}
+
+/** What `claimed` leaves of a segment. */
+function between(claimed: readonly Span[], length: number): Span[] {
+    const left: Span[] = [];
+    let from = 0;
+    for (const span of [...claimed].sort((a, b) => a.from - b.from)) {
+        if (span.from > from) left.push({ from, to: span.from });
+        from = Math.max(from, span.to);
+    }
+    if (from < length) left.push({ from, to: length });
+    return left;
 }
 
 /**
@@ -347,10 +450,13 @@ function boxAround(path: SegmentPath, from: number, to: number): Box3 {
 }
 
 /**
- * A turnout's rails, frog floors and long sleepers. `deadEnd` for one with no
- * track before its blades.
+ * A plan's rails, frog floors and long sleepers. `deadEnd` for a turnout with
+ * no track before its blades.
  */
-function turnoutPiece(plan: TurnoutPlan, deadEnd: boolean): Piece {
+function assembled(
+    plan: Pick<TurnoutPlan, 'rails' | 'plates' | 'sleepers'>,
+    deadEnd: boolean
+): Piece {
     const box = new Box3();
     for (const { rows } of plan.rails) {
         for (const r of rows) box.expandByPoint(new Vector3(r.x, r.y, r.z));
@@ -365,7 +471,7 @@ function turnoutPiece(plan: TurnoutPlan, deadEnd: boolean): Piece {
         drawn: null,
         build: (rails, sleepers) => {
             for (const { kind, rows, caps } of plan.rails) {
-                rails.rail(rows, kind !== 'guard', {
+                rails.rail(rows, kind !== 'guard' && kind !== 'check', {
                     ...caps,
                     ...(kind === 'stock' && { start: deadEnd }),
                 });
