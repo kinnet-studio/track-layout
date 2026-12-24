@@ -12,6 +12,7 @@ import {
     ROOM,
     SAME_DECK,
     VIADUCT_FROM,
+    WIDEN_FROM,
 } from './dims.js';
 import {
     type Footing,
@@ -227,7 +228,12 @@ export class Site {
                 if (apart >= CLEAR_ABOVE) continue;
                 if (Math.abs(p.hx * q.hy - p.hy * q.hx) > ALONGSIDE) continue;
             }
-            const at = level ? d : Math.max(d, DECK.least);
+            let at = d;
+            if (!level) {
+                at = Math.max(d, DECK.least);
+                const clear = (apart - WIDEN_FROM) / (CLEAR_ABOVE - WIDEN_FROM);
+                at += Math.max(0, DECK.half - at) * Math.max(0, clear);
+            }
             if (found === null || at < found.at)
                 found = { at, segment, s: q.s, level };
         }

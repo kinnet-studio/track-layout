@@ -13,8 +13,12 @@ export const SHORT_RUN = 10;
 
 /** Tracks whose heights differ by at most this share a deck. */
 export const SAME_DECK = 0.3;
-/** Tracks this far apart in height are clear of each other. */
-export const CLEAR_ABOVE = 4;
+/**
+ * Tracks this far apart in height are clear of each other. A little closer
+ * together, their decks already begin to widen over and under each other.
+ */
+export const CLEAR_ABOVE = 5.6;
+export const WIDEN_FROM = 4.6;
 /** Below this sine of the angle between them, tracks run alongside. */
 export const ALONGSIDE = 0.5;
 

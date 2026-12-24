@@ -146,9 +146,21 @@ describe('how far a deck reaches', () => {
         const c = straight(0, 100, 100);
         straight(0, 100, 102, [8, 8]);
         expect(side(c, 50, 1).reach).toBe(DECK.least);
+        // It widens again as the other rises, with no step.
+        const e = straight(0, 100, 300, [6, 6]);
+        straight(0, 100, 304, [6, 16]);
+        const site = newSite();
+        let last = side(e, 10, 1, site).reach;
+        for (let s = 10.5; s <= 100; s += 0.5) {
+            const { reach } = side(e, s, 1, site);
+            expect(reach).toBeGreaterThanOrEqual(last - 0.001);
+            expect(reach).toBeLessThan(last + 0.06);
+            last = reach;
+        }
+        expect(last).toBe(DECK.half);
         // One far above is out of the way.
         const d = straight(0, 100, 200);
-        straight(0, 100, 203, [11, 11]);
+        straight(0, 100, 203, [12, 12]);
         expect(side(d, 50, 1).reach).toBe(DECK.half);
     });
 

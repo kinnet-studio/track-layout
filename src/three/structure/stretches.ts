@@ -104,9 +104,9 @@ export function buildStretch(site: Site, stretch: Stretch): StretchMeshes {
     addDeck(fine, thinned<DeckStation>(stations), ends);
     addDeck(plain, thinned<DeckStation>(stations, PLAIN_STRAY), ends, true);
     for (const mesh of [fine, plain]) {
-        if (abutments.start) addAbutment(mesh, site, stations[0]!);
+        if (abutments.start) addAbutment(mesh, site, stations[0]!, 1);
         if (abutments.end)
-            addAbutment(mesh, site, stations[stations.length - 1]!);
+            addAbutment(mesh, site, stations[stations.length - 1]!, -1);
     }
     return { fine, plain };
 }

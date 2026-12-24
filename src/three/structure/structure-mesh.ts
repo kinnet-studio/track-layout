@@ -190,6 +190,9 @@ function faceNormal(
           : towards;
 }
 
+/** What is under a face as flat keeps this far off it, or they flicker (m). */
+const EVEN = 0.02;
+
 /** Which ends of a stretch to close. */
 export type Ends = { start: boolean; end: boolean };
 
@@ -300,24 +303,26 @@ export function addDeck(
     }
 }
 
-/** The wall that a viaduct ends against, across the deck at `station`. */
+/** The wall that carries a viaduct's end at `station`; the bridge goes `way`. */
 export function addAbutment(
     mesh: StructureMesh,
     site: Site,
-    { p, top, left, right }: DeckStation
+    { p, top, left, right }: DeckStation,
+    way: 1 | -1
 ): void {
-    const half = ABUTMENT.length / 2;
+    const from = way * EVEN;
+    const to = way * ABUTMENT.length;
     const corners = [
-        [-half, left.reach],
-        [half, left.reach],
-        [half, -right.reach],
-        [-half, -right.reach],
+        [from, left.reach - EVEN],
+        [to, left.reach - EVEN],
+        [to, EVEN - right.reach],
+        [from, EVEN - right.reach],
     ].map(([along, out]): [number, number] => [
         p.x + p.hx * along! - p.hy * out!,
         p.y + p.hy * along! + p.hx * out!,
     ]);
-    // Just under the deck, whose top it would flicker with.
-    addBlock(mesh, corners, footOf(site, corners), top - 0.02);
+    // It goes on inside the girder, to under the deck.
+    addBlock(mesh, corners, footOf(site, corners), top - DECK.edge / 2);
 }
 
 /** How far down what stands on `corners` goes. */

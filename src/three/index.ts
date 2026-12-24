@@ -1,3 +1,4 @@
+export type { TerrainSampler } from '../shared/terrain.js';
 export type { BoardView } from './camera.js';
 export { MIN_TRACK_WIDTH_PX } from './materials.js';
 export { TrackScene } from './track-scene.js';
