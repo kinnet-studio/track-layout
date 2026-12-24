@@ -416,12 +416,13 @@ needs the optional peer `three`, `>=0.186.1 <0.188`, and imports nothing from Pi
   more while a `TrackView3D` orbits. It keeps
   them in step with the graph's add, remove, style and height events: before
   it is next rendered it replaces the segments that changed, and those next to
-  them that now bend another way.
+  them that now bend another way. It does so in `scene.onBeforeRender`, so keep
+  that, and render `scene` itself rather than inside another one.
     - `bounds()` gives the layout's extent in scene coordinates.
     - `onChange(listener)` calls back after any segment is added, changed or
       removed, and returns a function that stops it. The edit may still be
-      going on, so render after it, in the next frame say, as `requestRender()`
-      does.
+      going on, so render after it, in the next frame say, as a
+      `TrackView3D` does.
     - `setGround(sampler)` gives the ground's height, `getHeight(x, y)` in
       metres at a point of the board, for what raised track stands on. Without
       it the ground is flat at 0 m. Call it again when the heights change.
