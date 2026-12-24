@@ -12,6 +12,7 @@ import {
     type Hand,
     LEFT,
     RIGHT,
+    SLEEPER_GAP,
     STEP,
     bend,
     falls,
@@ -90,8 +91,6 @@ export type TurnoutPlan = {
 
 /** The most a branch is followed (m); a 1 in 40 turnout fits. */
 const MAX_REACH = 160;
-/** The least space between neighbouring sleepers' ends (m). */
-const SLEEPER_GAP = 0.12;
 /** The most the branches' heights may differ at a frog (m). */
 const MAX_STEP_UP = 0.05;
 /** A wing rail runs on until the V is this wide (m), within limits (m). */
@@ -667,7 +666,9 @@ function leftToRight(
 }
 
 /** The branch that strays least from the joint's heading; ties go to the lower number. */
-function straightest(ordered: readonly TurnoutBranch[]): number {
+export function straightest(
+    ordered: readonly Pick<TurnoutBranch, 'segment' | 'path' | 'limit'>[]
+): number {
     const s = Math.min(10, ...ordered.map(b => b.limit));
     const stray = ordered.map(({ path }) => {
         const a = path.at(0);
@@ -687,7 +688,7 @@ function straightest(ordered: readonly TurnoutBranch[]): number {
 }
 
 /** The segments leaving `joint` on `side`, by the joint each leads to. */
-function branchesAt(
+export function branchesAt(
     graph: TrackGraph,
     joint: number,
     side: JointSide

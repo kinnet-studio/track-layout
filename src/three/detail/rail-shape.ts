@@ -12,6 +12,8 @@ export type Hand = typeof LEFT | typeof RIGHT;
 
 /** The spacing of the points the running faces are worked out from (m). */
 export const STEP = 0.2;
+/** The least space between neighbouring sleepers' ends (m). */
+export const SLEEPER_GAP = 0.12;
 /** Rows are at most this far apart where a rail's shape changes (m). */
 const ROW_STEP = 0.4;
 

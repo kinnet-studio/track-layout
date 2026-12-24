@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 
+import { type Junction, Junctions } from '../src/three/detail/junctions.js';
 import { TrackPaths } from '../src/three/detail/track-paths.js';
 import { TrackGraph } from '../src/tracks/track.js';
 import {
@@ -152,5 +153,132 @@ describe('TrackPaths.crossings', () => {
         expect([...paths.forget([b])].sort()).toEqual([a, b].sort());
         expect(paths.crossings(a)).toEqual([]);
         expect(paths.path(b)).toBeNull();
+    });
+});
+
+describe('Junctions', () => {
+    const finder = () => new Junctions(graph, new TrackPaths(graph));
+
+    /** The one junction on segment `n`. */
+    function only(n: number): Junction {
+        const found = [...finder().at(n)];
+        expect(found).toHaveLength(1);
+        return found[0]!;
+    }
+
+    /** The same junction from every segment it has a part of, and no other. */
+    function sameFromAnywhere(start: number): Junction {
+        const junction = only(start);
+        for (const n of segments()) {
+            const found = [...finder().at(n)];
+            if (junction.windows.has(n)) expect(found).toEqual([junction]);
+            else expect(found).toEqual([]);
+        }
+        return junction;
+    }
+
+    it('is just the two tracks of a diamond, as far as they share sleepers', () => {
+        const [a, b] = layDiamond(new Layer(graph), 0.125);
+        const { crossings, turnouts, windows, fits } = sameFromAnywhere(a);
+        expect(fits).toBe(true);
+        expect(crossings).toHaveLength(1);
+        expect(turnouts.size).toBe(0);
+        expect([...windows.keys()].sort()).toEqual([a, b].sort());
+        for (const spans of windows.values()) {
+            expect(spans).toHaveLength(1);
+            // Sleepers 1.44 m long and 0.12 m apart part 12.5 m out.
+            expect(spans[0]!.from).toBeCloseTo(40 - 12.5, 0);
+            expect(spans[0]!.to).toBeCloseTo(40 + 12.5, 0);
+        }
+    });
+
+    for (const backwards of [false, true]) {
+        it(`takes in a whole double slip${backwards ? ', laid backwards' : ''}`, () => {
+            const slip = laySlip(new Layer(graph, { backwards }), 8, 112);
+            const junction = sameFromAnywhere(slip.slips[0]!);
+            expect(junction.fits).toBe(true);
+            expect(junction.turnouts.size).toBe(4);
+            expect(junction.windows.size).toBe(8);
+            const all = (n: number) => {
+                const [span] = junction.windows.get(n)!;
+                expect(span!.from).toBeCloseTo(0, 6);
+                return span!.to;
+            };
+            for (const n of [slip.a[1]!, slip.b[1]!])
+                expect(all(n)).toBeCloseTo(2 * slip.reach, 3);
+            for (const n of slip.slips) expect(all(n)).toBeGreaterThan(13);
+            // The outer tracks are plain again before their far ends.
+            const [outer] = junction.windows.get(slip.a[0]!)!;
+            const length = 40 - slip.reach;
+            const [near, far] = backwards
+                ? [outer!.from, outer!.to]
+                : [length - outer!.to, length - outer!.from];
+            expect(near).toBeCloseTo(0, 6);
+            expect(far).toBeGreaterThan(4);
+            expect(far).toBeLessThan(8);
+        });
+    }
+
+    it('takes in the turnouts of a scissors crossover, from anywhere', () => {
+        const { mains } = layScissors(new Layer(graph), 4, 8, 200);
+        const junction = sameFromAnywhere(mains[1]!);
+        expect(junction.fits).toBe(true);
+        expect(junction.crossings).toHaveLength(1);
+        expect(junction.turnouts.size).toBe(4);
+    });
+
+    it('leaves alone the turnouts that a crossing does not touch', () => {
+        const layer = new Layer(graph);
+        const [a] = layDiamond(layer, 0.5);
+        layer.segment([-80, 0], 0, [-40, 0], 0);
+        layer.segment([-80, 0], 0, [-40, 4], 0.2);
+        const { turnouts, windows } = only(a);
+        expect(turnouts.size).toBe(0);
+        expect(windows.size).toBe(2);
+    });
+
+    it('joins the diamonds of a track across a close pair', () => {
+        const layer = new Layer(graph);
+        const steep = layer.segment(
+            [-30, -30],
+            Math.PI / 4,
+            [30, 30],
+            Math.PI / 4
+        );
+        layer.segment([-40, 0], 0, [40, 0], 0);
+        layer.segment([-40, 1.6], 0, [40, 1.6], 0);
+        layer.segment([-40, 12], 0, [40, 12], 0);
+        const found = [...finder().at(steep)];
+        expect(found.map(j => j.crossings.length).sort()).toEqual([1, 2]);
+    });
+
+    it('is nothing at a turnout or a bridge on its own', () => {
+        const layer = new Layer(graph);
+        layer.segment([0, 0], 0, [40, 0], 0);
+        layer.segment([0, 0], 0, [40, 4], 0.2);
+        layDiamond(new Layer(graph, { at: [0, 100] }), 0.3, {
+            heights: [0, 6],
+        });
+        for (const n of segments()) expect(finder().at(n).size).toBe(0);
+    });
+
+    it('does not fit where gauges differ, on slab, or at too slight an angle', () => {
+        const at = (y: number) => new Layer(graph, { at: [0, y] });
+        const [mixed] = layDiamond(at(0), 0.2, { gauges: [1.067, 1.435] });
+        expect(only(mixed).fits).toBe(false);
+        const [slab] = layDiamond(at(100), 0.2);
+        graph.setSegmentStyle(slab, { trackStyle: 'slab' });
+        expect(only(slab).fits).toBe(false);
+        const [slight] = layDiamond(at(200), 1 / 45, { length: 100 });
+        expect(only(slight).fits).toBe(false);
+    });
+
+    it('takes track that ends in the open as it is', () => {
+        const [a] = layDiamond(new Layer(graph), 0.125, { length: 9 });
+        const { fits, windows } = only(a);
+        expect(fits).toBe(true);
+        expect(windows.get(a)).toEqual([
+            { from: 0, to: expect.closeTo(18, 4) },
+        ]);
     });
 });

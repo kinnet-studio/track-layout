@@ -19,6 +19,7 @@ const SAME = 0.5;
 /** The segments' paths, and where they cross on the level, kept until told of a change. */
 export class TrackPaths {
     private readonly _paths = new Map<number, SegmentPath>();
+    private readonly _reversed = new Map<number, SegmentPath>();
     private readonly _samples = new Map<number, PathPoint[]>();
     private readonly _crossings = new Map<number, readonly LevelCrossing[]>();
 
@@ -30,15 +31,20 @@ export class TrackPaths {
         > = () => curveBoxes(_graph)
     ) {}
 
-    /** Segment `n`'s path from its t = 0, or null if there is no such segment. */
-    path(n: number): SegmentPath | null {
-        const known = this._paths.get(n);
+    /**
+     * Segment `n`'s path from its t = 0, or from its t = 1 when `reversed`.
+     * Null if there is no such segment.
+     */
+    path(n: number, reversed = false): SegmentPath | null {
+        const paths = reversed ? this._reversed : this._paths;
+        const known = paths.get(n);
         if (known !== undefined) return known;
         const segment =
             this._graph.trackCurveManager.getTrackSegmentWithJoints(n);
         if (segment === null) return null;
-        const path = new SegmentPath(segment.curve, segment.elevation);
-        this._paths.set(n, path);
+        const { curve, elevation } = segment;
+        const path = new SegmentPath(curve, elevation, reversed);
+        paths.set(n, path);
         return path;
     }
 
@@ -74,6 +80,7 @@ export class TrackPaths {
         const touched = new Set(moved);
         for (const n of moved) {
             this._paths.delete(n);
+            this._reversed.delete(n);
             this._samples.delete(n);
             this._crossings.delete(n);
         }
