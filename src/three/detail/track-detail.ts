@@ -24,6 +24,8 @@ const BUILD_RADIUS = 165;
 const DROP_RADIUS = 195;
 /** Plain track is built in stretches at most this long (m). */
 const STRETCH = 30;
+/** About how many rail sections a part of a junction has at most. */
+const SECTIONS = 400;
 /** How long one update may go on building (ms). It always builds something. */
 const BUILD_MS = 4;
 /** After an edit to more segments than this, everything is built again. */
@@ -487,30 +489,32 @@ function boxAround(path: SegmentPath, from: number, to: number): Box3 {
 
 type Parts = Pick<TurnoutPlan, 'rails' | 'plates' | 'sleepers'>;
 
-/** A plan in parts about `STRETCH` across, each quick to build. */
+/**
+ * A plan cut across its longer side, into parts about `STRETCH` long or, where
+ * there is much in it, with about `SECTIONS` rail sections each.
+ */
 function inParts({ rails, plates, sleepers }: Parts): Parts[] {
     const box = new Box3();
-    for (const { from, to, z } of sleepers) {
-        box.expandByPoint(new Vector3(from.x, from.y, z));
-        box.expandByPoint(new Vector3(to.x, to.y, z));
+    for (const { rows } of rails) {
+        for (const r of rows) box.expandByPoint(new Vector3(r.x, r.y, r.z));
     }
     const size = box.getSize(new Vector3());
-    const columns = Math.max(1, Math.round(size.x / STRETCH));
-    const rows = Math.max(1, Math.round(size.y / STRETCH));
-    const parts = new Map<string, Parts>();
+    const axis = size.x > size.y ? 'x' : 'y';
+    const sections = rails.reduce((sum, { rows }) => sum + rows.length, 0);
+    const count = Math.max(
+        1,
+        Math.round(size[axis] / STRETCH),
+        Math.round(sections / SECTIONS)
+    );
+    const parts = Array.from({ length: count }, (): Parts => ({
+        rails: [],
+        plates: [],
+        sleepers: [],
+    }));
     const at = (x: number, y: number): Parts => {
-        // A rail may reach a little past the sleepers.
-        const cell = (u: number, count: number) =>
-            Math.min(count - 1, Math.max(0, Math.floor(u * count)));
-        const column = cell((x - box.min.x) / size.x, columns);
-        const row = cell((y - box.min.y) / size.y, rows);
-        const key = `${column} ${row}`;
-        let part = parts.get(key);
-        if (part === undefined) {
-            part = { rails: [], plates: [], sleepers: [] };
-            parts.set(key, part);
-        }
-        return part;
+        const u = ((axis === 'x' ? x : y) - box.min[axis]) / size[axis];
+        const i = Math.floor(u * count);
+        return parts[Math.min(count - 1, Math.max(0, i))]!;
     };
     for (const rail of rails) {
         const { x, y } = rail.rows[rail.rows.length >> 1]!;
@@ -524,7 +528,7 @@ function inParts({ rails, plates, sleepers }: Parts): Parts[] {
         const { from, to } = sleeper;
         at((from.x + to.x) / 2, (from.y + to.y) / 2).sleepers.push(sleeper);
     }
-    return [...parts.values()];
+    return parts.filter(p => p.rails.length + p.sleepers.length > 0);
 }
 
 /**
