@@ -65,11 +65,22 @@ const TIGHT = 0.002;
 
 /** Plan a junction, or null where it doesn't fit. */
 export function planJunction(
+    ...given: Parameters<typeof planningJunction>
+): JunctionPlan | null {
+    const planning = planningJunction(...given);
+    for (;;) {
+        const { done, value } = planning.next();
+        if (done) return value;
+    }
+}
+
+/** The same in steps of a millisecond or less, to spread over frames. */
+export function* planningJunction(
     junction: Junction,
     junctions: Junctions,
     paths: TrackPaths,
     graph: TrackGraph
-): JunctionPlan | null {
+): Generator<void, JunctionPlan | null> {
     if (!junction.fits) return null;
     const curves = graph.trackCurveManager;
     const tracks: Track[] = [];
@@ -84,16 +95,20 @@ export function planJunction(
             ...edges.filter(o => o.track !== edge.track && edge.near(o))
         );
     }
+    yield;
     cutSquare(junction, tracks);
-    layBlades(tracks, paths, graph);
+    yield* layBlades(tracks, paths, graph);
     for (const edge of edges) {
         if (!mendBreaks(edge)) return null;
+        yield;
     }
-    const guides = layGuides(edges);
-    const rails = [
-        ...edges.flatMap(edge => cutRails(edge, graph)),
-        ...guides.rails,
-    ];
+    const guides = yield* layGuides(edges);
+    const rails: PlannedRail[] = [];
+    for (const edge of edges) {
+        rails.push(...cutRails(edge, graph));
+        yield;
+    }
+    rails.push(...guides.rails);
     const { sleepers, claims: under } = laySleepers(tracks);
     const claims: JunctionPlan['claims'] = new Map(
         [...junction.windows].map(([n, spans]) => [
@@ -150,11 +165,11 @@ function squareCut(edge: Edge, s: number, face: Edge, so: number): Span {
 }
 
 /** Find where tracks leave a joint together, and the blades there. */
-function layBlades(
+function* layBlades(
     tracks: readonly Track[],
     paths: TrackPaths,
     graph: TrackGraph
-): void {
+): Generator<void> {
     const at = new Map<number, { track: Track; s: number; way: 1 | -1 }[]>();
     for (const track of tracks) {
         const data = graph.trackCurveManager.getTrackSegmentWithJoints(
@@ -199,6 +214,7 @@ function layBlades(
                 }
             }
         }
+        yield;
     }
     for (const { track } of [...at.values()].flat())
         for (const edge of [track.left, track.right]) meetInMiddle(edge);
@@ -213,7 +229,12 @@ function layBlades(
     // Together, so that two that share a space share it evenly.
     for (const reach of THROWS) {
         for (const { blade } of swinging) blade.throw = reach;
-        swinging = swinging.filter(({ edge, blade }) => !clears(edge, blade));
+        const stuck: typeof laid = [];
+        for (const one of swinging) {
+            if (!clears(one.edge, one.blade)) stuck.push(one);
+            yield;
+        }
+        swinging = stuck;
     }
     for (const { blade } of swinging) blade.throw = 0;
 }

@@ -27,7 +27,7 @@ const STRIDE = 0.5;
 /** Windows closer than this overlap (m). */
 const TOUCHING = 0.3;
 /** The most crossings and turnouts planned at once. */
-const MOST = 40;
+const MOST = 60;
 
 /** One level crossing or one turnout. */
 type Item = {

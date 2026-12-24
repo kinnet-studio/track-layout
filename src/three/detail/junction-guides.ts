@@ -52,8 +52,8 @@ const BY = 0.5;
 
 export type Guides = { rails: PlannedRail[]; plates: PlannedPlate[] };
 
-export function layGuides(edges: readonly Edge[]): Guides {
-    const frogs = findFrogs(edges);
+export function* layGuides(edges: readonly Edge[]): Generator<void, Guides> {
+    const frogs = yield* findFrogs(edges);
     const rails: PlannedRail[] = [];
     const laid: Line[] = [];
     const lay = (rail: PlannedRail) => {
@@ -70,6 +70,7 @@ export function layGuides(edges: readonly Edge[]): Guides {
     for (const { a, b, same } of frogs) {
         if (same) continue;
         const wings = [a, b].map(side => wing(side, fits));
+        yield;
         for (const found of wings) {
             if (found !== null) lay(found.rail);
         }
@@ -80,16 +81,17 @@ export function layGuides(edges: readonly Edge[]): Guides {
     for (const frog of frogs) {
         const rail = frog.same ? check(frog, fits) : null;
         if (rail !== null) lay(rail);
+        yield;
     }
-    guards(edges, frogs, fits).forEach(lay);
+    yield* guards(edges, frogs, fits, lay);
     return { rails, plates };
 }
 
 /** The V frogs and K crossings that are shallow enough to have guides. */
-function findFrogs(edges: readonly Edge[]): Frog[] {
+function* findFrogs(edges: readonly Edge[]): Generator<void, Frog[]> {
     const least = Math.cos(GUIDED);
     const found: Frog[] = [];
-    edges.forEach((edge, i) => {
+    for (const [i, edge] of edges.entries()) {
         const { grid } = edge;
         for (const other of edges.slice(i + 1)) {
             if (other.track === edge.track || !edge.near(other)) continue;
@@ -122,7 +124,8 @@ function findFrogs(edges: readonly Edge[]): Frog[] {
                 });
             }
         }
-    });
+        yield;
+    }
     return found;
 }
 
@@ -258,12 +261,13 @@ function check({ a, b }: Frog, fits: Fits): PlannedRail | null {
     };
 }
 
-/** Guard rails across the track from the V frogs. */
-function guards(
+/** Lay guard rails across the track from the V frogs. */
+function* guards(
     edges: readonly Edge[],
     frogs: readonly Frog[],
-    fits: Fits
-): PlannedRail[] {
+    fits: Fits,
+    lay: (rail: PlannedRail) => void
+): Generator<void> {
     /** For each rail, what has to be guarded and how far a guard may go. */
     type Need = { core: [number, number]; from: number; to: number };
     const needs = new Map<Edge, Need[]>();
@@ -300,9 +304,9 @@ function guards(
             needs.set(across, list);
         }
     }
-    const found: PlannedRail[] = [];
     for (const [edge, list] of needs) {
         for (const { core, from, to } of list) {
+            yield;
             const middle = (core[0] + core[1]) / 2;
             const start = extent(edge, middle, from, fits);
             const end = extent(edge, middle, to, fits);
@@ -312,7 +316,7 @@ function guards(
                 spreadAt(edge, start, 1, fits),
                 spreadAt(edge, end, -1, fits),
             ] as const;
-            found.push({
+            lay({
                 kind: 'guard',
                 segment: edge.track.segment,
                 rows: stations(start, end, STEP).map(s =>
@@ -326,7 +330,6 @@ function guards(
             });
         }
     }
-    return found;
 }
 
 /**

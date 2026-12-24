@@ -5,7 +5,7 @@ import type { TrackMaterials } from '../materials.js';
 import { type BatchHandle, SegmentBatch } from '../segment-batch.js';
 import { type Span, branchesFrom } from './chain.js';
 import { SLEEPER_PITCH, SLEEPER_WIDTH } from './dims.js';
-import { planJunction } from './junction-plan.js';
+import { type JunctionPlan, planningJunction } from './junction-plan.js';
 import { type Junction, Junctions, turnoutKey } from './junctions.js';
 import type { SegmentPath } from './segment-path.js';
 import { DetailMesh, addSleeper, plainRailRows } from './track-mesh.js';
@@ -80,6 +80,12 @@ export class TrackDetail {
     private readonly _assemblies = new Map<string, Assembly>();
     private readonly _paths: TrackPaths;
     private readonly _junctions: Junctions;
+    /** The junctions being planned, and those planned but not laid yet. */
+    private readonly _planning = new Map<
+        string,
+        Generator<void, JunctionPlan | null>
+    >();
+    private readonly _planned = new Map<string, JunctionPlan | null>();
     /** Segments changed since the last update. */
     private readonly _changed = new Set<number>();
 
@@ -145,16 +151,18 @@ export class TrackDetail {
 
         const nearestLast = () => work.sort((a, b) => b.distance - a.distance);
         nearestLast();
-        const start = performance.now();
+        const until = performance.now() + BUILD_MS;
         while (work.length > 0) {
             const next = work.pop()!;
             if (next.piece !== undefined) {
                 this._draw(next.piece);
-            } else {
+            } else if (this._plan(next.segment, until)) {
                 this._open(next.segment).forEach(consider);
                 nearestLast();
+            } else {
+                work.push(next);
             }
-            if (performance.now() - start >= BUILD_MS) break;
+            if (performance.now() >= until) break;
         }
         const nearestLeft = work[work.length - 1]?.distance ?? Infinity;
         this._materials.uniforms.uDetailRadius.value = Math.min(
@@ -172,6 +180,8 @@ export class TrackDetail {
         }
         this._laid.clear();
         this._assemblies.clear();
+        this._planning.clear();
+        this._planned.clear();
         this._changed.clear();
     }
 
@@ -180,6 +190,8 @@ export class TrackDetail {
         const changed = [...this._changed];
         this._changed.clear();
         if (changed.length === 0) return;
+        this._planning.clear();
+        this._planned.clear();
         if (this._laid.size === 0 || changed.length > MANY) {
             for (const n of [...this._laid.keys()]) this._close(n);
             this._paths.clear();
@@ -215,6 +227,35 @@ export class TrackDetail {
             }
         }
         for (const n of stale) this._close(n);
+    }
+
+    /**
+     * Get on with planning segment `n`'s junctions until there is no more time.
+     * A large one takes several frames. Whether they are all planned.
+     */
+    private _plan(n: number, until: number): boolean {
+        if (this._paths.path(n) === null) return true;
+        for (const junction of this._junctions.at(n)) {
+            const { key } = junction;
+            if (this._assemblies.has(key) || this._planned.has(key)) continue;
+            const planning =
+                this._planning.get(key) ??
+                planningJunction(
+                    junction,
+                    this._junctions,
+                    this._paths,
+                    this._graph
+                );
+            this._planning.set(key, planning);
+            let step = planning.next();
+            while (!step.done) {
+                if (performance.now() >= until) return false;
+                step = planning.next();
+            }
+            this._planning.delete(key);
+            this._planned.set(key, step.value);
+        }
+        return true;
     }
 
     /** Cut segment `n` into pieces, and return them with its new assemblies'. */
@@ -360,12 +401,8 @@ export class TrackDetail {
             const { t0Joint, t1Joint } = curves.getTrackSegmentWithJoints(n)!;
             return [t0Joint, t1Joint];
         });
-        const plan = planJunction(
-            junction,
-            this._junctions,
-            this._paths,
-            this._graph
-        );
+        const plan = this._planned.get(junction.key) ?? null;
+        this._planned.delete(junction.key);
         const none: Claim = { rails: [], sleepers: [] };
         return {
             depends: dependsOn(this._graph, joints),
