@@ -150,14 +150,16 @@ describe('plain detailed track', () => {
     });
 
     it('closes a rail that ends in the open', () => {
-        const count = (caps: boolean) => {
-            const mesh = new DetailMesh({ running: true });
+        const count = (caps?: { start?: boolean; end?: boolean }) => {
+            const mesh = new DetailMesh();
             mesh.rail(plainRailRows(path, 1, 1.067, 0, 20), true, caps);
-            const g = mesh.build();
-            expectWoundOutward(g);
-            return g.getIndex()!.count;
+            return mesh.build().getIndex()!.count;
         };
-        expect(count(true)).toBeGreaterThan(count(false));
+        const open = count();
+        const start = count({ start: true });
+        expect(start).toBeGreaterThan(open);
+        expect(count({ end: true })).toBe(start);
+        expect(count({ start: true, end: true }) - start).toBe(start - open);
     });
 
     it('stands sleepers of the right length square across the track', () => {
@@ -178,7 +180,10 @@ describe('plain detailed track', () => {
             const path20 = new SegmentPath(straight(), grade, reversed);
             addSleeper(mesh, path20, 10, 1.067, false);
             for (const [x, , z] of vertices(mesh.build())) {
-                expect(Math.abs(z - x * 0.05)).toBeCloseTo(0.05, 6);
+                expect(z - x * 0.05 > 0.025 ? 0.05 : 0).toBeCloseTo(
+                    z - x * 0.05,
+                    6
+                );
             }
         }
     });

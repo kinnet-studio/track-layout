@@ -29,6 +29,9 @@ export type RailRow = {
     drop: number;
 };
 
+/** Which of a rail's ends to close. */
+export type RailCaps = { start?: boolean; end?: boolean };
+
 /** A cross-section's outline from the foot's edge over the top, as (across, up). */
 function railOutline(width: number, drop: number): [number, number][] {
     const reach = ((RAIL.foot - RAIL.head) / 2) * (width / RAIL.head);
@@ -82,9 +85,13 @@ export class DetailMesh {
 
     /**
      * Loft a rail through `rows`. `running` gives its top the bright strip
-     * wheels leave; `caps` closes its ends, for one that ends in the open.
+     * wheels leave; `caps` closes an end that lies in the open.
      */
-    rail(rows: readonly RailRow[], running: boolean, caps = false): void {
+    rail(
+        rows: readonly RailRow[],
+        running: boolean,
+        caps: RailCaps = {}
+    ): void {
         if (rows.length < 2) return;
         const outlines = rows.map(row => railOutline(row.width, row.drop));
         const point = (row: number, i: number): Vec3 => {
@@ -97,7 +104,6 @@ export class DetailMesh {
             ];
         };
         for (let edge = 0; edge + 1 < OUTLINE; edge++) {
-            const bright = running && edge === TOP_EDGE ? 1 : 0;
             let before: { a: number; b: number; normal: Vec3 } | null = null;
             for (let i = 0; i < rows.length; i++) {
                 const r = rows[i]!;
@@ -116,17 +122,21 @@ export class DetailMesh {
                               across / length,
                           ]
                         : (before?.normal ?? [0, 0, -1]);
+                // The wheels keep the top bright. So is the field side where
+                // the rail is planed to lie against its neighbour.
+                const planed = edge === TOP_EDGE + 1 && r.width < RAIL.head;
+                const bright = running && (edge === TOP_EDGE || planed) ? 1 : 0;
                 const a = this._vertex(point(i, edge), normal, bright);
                 const b = this._vertex(point(i, edge + 1), normal, bright);
                 if (before !== null) this._quad(before.a, before.b, b, a);
                 before = { a, b, normal };
             }
         }
-        if (!caps) return;
-        for (const [end, next] of [
-            [0, 1],
-            [rows.length - 1, rows.length - 2],
+        for (const [open, end, next] of [
+            [caps.start, 0, 1],
+            [caps.end, rows.length - 1, rows.length - 2],
         ] as const) {
+            if (open !== true) continue;
             const dx = rows[end]!.x - rows[next]!.x;
             const dy = rows[end]!.y - rows[next]!.y;
             const length = Math.hypot(dx, dy) || 1;
@@ -153,8 +163,8 @@ export class DetailMesh {
 
     /**
      * A sleeper from its left end to its right, square to the line between
-     * them, `along` metres wide. `slope` tilts it with the track. It has no bottom:
-     * the ballast hides it.
+     * them, `along` metres wide. `slope` tilts it with the track. It stands on
+     * the ballast and has no bottom.
      */
     sleeper(
         from: { x: number; y: number },
@@ -191,9 +201,7 @@ export class DetailMesh {
             [-ay, ax, 0],
         ];
         const top = around.map(([end, side]) => corner(end, side, SLEEPER_TOP));
-        const foot = around.map(([end, side]) =>
-            corner(end, side, -SLEEPER_TOP)
-        );
+        const foot = around.map(([end, side]) => corner(end, side, 0));
         for (let i = 0; i < 4; i++) {
             const j = (i + 1) % 4;
             const [a, b, c, d] = [foot[i]!, foot[j]!, top[j]!, top[i]!].map(p =>

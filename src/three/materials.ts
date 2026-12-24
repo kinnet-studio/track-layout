@@ -217,6 +217,8 @@ function sleeperFragmentMain(style: SurfaceStyle): string {
 // ---------------------------------------------------------------------------
 // Rails
 
+const RUNNING_COLOR = 0xd0d0d0;
+
 /** Colour each rail's top face (`aRunning` 1) as the running strip. */
 const RUNNING_STRIP = {
     vertexPars: /* glsl */ `
@@ -254,11 +256,36 @@ const HIDE_NEAR = /* glsl */ `
 const HIDE_FAR = /* glsl */ `
     if (!inDetail(length(vViewPosition))) discard;`;
 
+/**
+ * The surfaces' polygon offsets pull them toward the camera by up to three
+ * pixels of a flat face's depth slope, so the detail standing on them has to
+ * come forward too. An offset of its own would pull each face by its own
+ * slope, and a sleeper's side seen edge-on would come through the rails. So
+ * every vertex moves by what a flat face there would, a little over the
+ * surfaces' three pixels, and the detail keeps its own order.
+ */
+const DETAIL_PULL = {
+    pars: WIDTH_GLSL,
+    projected: /* glsl */ `
+    float detailDepth = -mvPosition.z;
+    if (detailDepth > 0.0) {
+        vec3 up = (viewMatrix * vec4(0.0, 0.0, 1.0, 0.0)).xyz;
+        float steep = max(0.01, abs(dot(normalize(mvPosition.xyz), up)));
+        float pull = min(
+            3.5 * metresPerPixelAt(detailDepth) / steep,
+            0.5 * detailDepth
+        );
+        gl_Position.z = gl_Position.w *
+            (projectionMatrix[3][2] - projectionMatrix[2][2] * (detailDepth - pull)) /
+            (detailDepth - pull);
+    }`,
+};
+
 // ---------------------------------------------------------------------------
 // Ballast
 
 /** The ballast's stones are about this far apart (m). */
-const STONE_PITCH = 0.06;
+const STONE_PITCH = 0.055;
 /** The stones fade out as a pixel grows from the first size to the second (m). */
 const STONE_FADE_START = 0.02;
 const STONE_FADE_END = 0.07;
@@ -298,22 +325,29 @@ float ballastStones(vec2 ground) {
     vec2 within = fract(at);
     float nearest = 8.0;
     float second = 8.0;
-    float shade = 0.0;
+    vec2 centre = vec2(0.0);
+    vec2 stone = vec2(0.0);
     for (int i = 0; i < 4; i++) {
         ivec2 step = ivec2(i & 1, i >> 1);
         vec2 random = stoneHash(corner + step);
-        vec2 away = vec2(step) + 0.7 * (random - 0.5) - within;
+        vec2 away = vec2(step) + 0.8 * (random - 0.5) - within;
         float d = dot(away, away);
         if (d < nearest) {
             second = nearest;
             nearest = d;
-            shade = fract(random.x * 7.0 + random.y * 13.0);
+            centre = away;
+            stone = random;
         } else {
             second = min(second, d);
         }
     }
-    float inside = smoothstep(0.0, 0.3, sqrt(second) - sqrt(nearest));
-    return mix(1.0, (0.45 + 0.75 * inside) * (0.8 + 0.4 * shade), shown);
+    // Each stone has its own shade and lies tilted its own way, so one side
+    // of it is lighter; between stones it is dark.
+    float shade = 0.72 + 0.5 * fract(stone.x * 7.0 + stone.y * 13.0);
+    float turn = 6.2832 * fract(stone.x * 17.0 + stone.y * 5.0);
+    float tilt = 0.7 * dot(centre, vec2(cos(turn), sin(turn)));
+    float inside = smoothstep(0.0, 0.45, sqrt(second) - sqrt(nearest));
+    return mix(1.0, (0.55 + 0.6 * inside) * (shade + tilt), shown);
 }
 `,
     fragmentMain: /* glsl */ `
@@ -332,6 +366,8 @@ type Extension = {
     vertexPars: string;
     /** After `#include <begin_vertex>`, which declares `transformed`. */
     vertexMain: string;
+    /** After `#include <project_vertex>`, which sets `gl_Position`. */
+    vertexProjected?: string;
     /** After `#include <common>` in the fragment shader. */
     fragmentPars?: string;
     /** After `#include <color_fragment>`, before lighting reads `diffuseColor`. */
@@ -356,6 +392,13 @@ function extend(shader: Shader, extension: Extension): void {
         'begin_vertex',
         extension.vertexMain
     );
+    if (extension.vertexProjected !== undefined) {
+        shader.vertexShader = after(
+            shader.vertexShader,
+            'project_vertex',
+            extension.vertexProjected
+        );
+    }
     if (extension.fragmentPars !== undefined) {
         shader.fragmentShader = after(
             shader.fragmentShader,
@@ -405,12 +448,8 @@ function widenedSleepers(
     };
 }
 
-/** Rails with a running strip, drawn on one side of the handover. */
-function runningStrip(
-    uniforms: TrackUniforms,
-    runningColor: number,
-    hide: string
-): Extension {
+/** The simple rails: a running strip, and nothing near the camera. */
+function farRails(uniforms: TrackUniforms, runningColor: number): Extension {
     return {
         uniforms: {
             uDetailRadius: uniforms.uDetailRadius,
@@ -419,18 +458,34 @@ function runningStrip(
         vertexPars: RUNNING_STRIP.vertexPars,
         vertexMain: RUNNING_STRIP.vertexMain,
         fragmentPars: RUNNING_STRIP.fragmentPars + DETAIL_PARS,
-        fragmentMain: hide + RUNNING_STRIP.fragmentMain,
+        fragmentMain: HIDE_NEAR + RUNNING_STRIP.fragmentMain,
     };
 }
 
-/** Nothing but the near side of the handover. */
-function nearOnly(uniforms: TrackUniforms): Extension {
+/** A detailed part: nothing far from the camera, and clear of the surfaces. */
+function near(uniforms: TrackUniforms): Extension {
     return {
-        uniforms: { uDetailRadius: uniforms.uDetailRadius },
-        vertexPars: '',
+        uniforms,
+        vertexPars: DETAIL_PULL.pars,
         vertexMain: '',
+        vertexProjected: DETAIL_PULL.projected,
         fragmentPars: DETAIL_PARS,
         fragmentMain: HIDE_FAR,
+    };
+}
+
+/** The detailed rails: the same, with a running strip. */
+function nearRails(uniforms: TrackUniforms, runningColor: number): Extension {
+    return {
+        uniforms: {
+            ...uniforms,
+            uRunningColor: { value: new Color(runningColor) },
+        },
+        vertexPars: DETAIL_PULL.pars + RUNNING_STRIP.vertexPars,
+        vertexMain: RUNNING_STRIP.vertexMain,
+        vertexProjected: DETAIL_PULL.projected,
+        fragmentPars: RUNNING_STRIP.fragmentPars + DETAIL_PARS,
+        fragmentMain: HIDE_FAR + RUNNING_STRIP.fragmentMain,
     };
 }
 
@@ -562,7 +617,7 @@ export class TrackMaterials {
         'rails',
         0x6b3a1f,
         POLYGON_OFFSET.rails,
-        runningStrip(this.uniforms, 0xd0d0d0, HIDE_NEAR)
+        farRails(this.uniforms, RUNNING_COLOR)
     );
     /** The masts and the contact wire. */
     readonly catenary = lambert('catenary', 0x606060, null);
@@ -570,15 +625,15 @@ export class TrackMaterials {
     readonly detailSleepers = lambert(
         'detailSleepers',
         0xa8a8a0,
-        POLYGON_OFFSET.sleepers,
-        nearOnly(this.uniforms)
+        null,
+        near(this.uniforms)
     );
     /** Rails with a head, web and foot, in place of `rails`. */
     readonly detailRails = lambert(
         'detailRails',
         0x6b3a1f,
-        POLYGON_OFFSET.rails,
-        runningStrip(this.uniforms, 0xd0d0d0, HIDE_FAR)
+        null,
+        nearRails(this.uniforms, RUNNING_COLOR)
     );
 
     /** Whether the polygon offsets have their factor; unset until `update`. */

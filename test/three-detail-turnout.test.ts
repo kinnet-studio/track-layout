@@ -163,7 +163,7 @@ describe('a simple turnout', () => {
         const { at, segments } = toe(null, -100);
         const blades = of(plan(at)!, 'blade');
         for (const blade of blades) {
-            expect(first(blade).width).toBeLessThan(0.007);
+            expect(first(blade).width).toBeLessThan(0.008);
             expect(last(blade).width).toBeCloseTo(0.065, 6);
             expect(first(blade).drop).toBeGreaterThan(0.01);
             expect(last(blade).drop).toBe(0);

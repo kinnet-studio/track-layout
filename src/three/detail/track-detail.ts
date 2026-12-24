@@ -207,7 +207,7 @@ export class TrackDetail {
         }) as [Claim, Claim];
         const deadEnd = joints.map(
             joint => this._graph.getJoint(joint)?.connections.size === 1
-        );
+        ) as [boolean, boolean];
 
         const { gauge } = segment;
         const slab = segment.trackStyle === 'slab';
@@ -224,9 +224,10 @@ export class TrackDetail {
                 build: (rails, supports) => {
                     const a = Math.max(from, railsFrom);
                     const b = Math.min(to, railsTo);
-                    const caps =
-                        (i === 0 && deadEnd[0] === true) ||
-                        (i === count - 1 && deadEnd[1] === true);
+                    const caps = {
+                        start: i === 0 && deadEnd[0],
+                        end: i === count - 1 && deadEnd[1],
+                    };
                     if (b - a > 1e-3) {
                         for (const side of [1, -1] as const) {
                             rails.rail(
@@ -267,7 +268,10 @@ export class TrackDetail {
             depends: dependsOn(this._graph, [joint, ...ends]),
             branches: ends.map(end => at.connections.get(end)!),
             plan,
-            piece: plan === null ? null : turnoutPiece(plan),
+            piece:
+                plan === null
+                    ? null
+                    : turnoutPiece(plan, at.connections.size === ends.length),
         };
         this._turnouts.set(turnoutKey(joint, side), turnout);
         return turnout;
@@ -342,8 +346,11 @@ function boxAround(path: SegmentPath, from: number, to: number): Box3 {
     return box.expandByScalar(MARGIN);
 }
 
-/** A turnout's rails, frog floors and long sleepers. */
-function turnoutPiece(plan: TurnoutPlan): Piece {
+/**
+ * A turnout's rails, frog floors and long sleepers. `deadEnd` for one with no
+ * track before its blades.
+ */
+function turnoutPiece(plan: TurnoutPlan, deadEnd: boolean): Piece {
     const box = new Box3();
     for (const { rows } of plan.rails) {
         for (const r of rows) box.expandByPoint(new Vector3(r.x, r.y, r.z));
@@ -352,8 +359,11 @@ function turnoutPiece(plan: TurnoutPlan): Piece {
         box: box.expandByScalar(MARGIN),
         drawn: null,
         build: (rails, sleepers) => {
-            for (const { kind, rows } of plan.rails) {
-                rails.rail(rows, kind !== 'guard', true);
+            for (const { kind, rows, caps } of plan.rails) {
+                rails.rail(rows, kind !== 'guard', {
+                    ...caps,
+                    ...(kind === 'stock' && { start: deadEnd }),
+                });
             }
             for (const plate of plan.plates) {
                 rails.plate(plate.left, plate.right);

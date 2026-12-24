@@ -199,8 +199,6 @@ describe('TrackMaterials', () => {
             ballastSleepers: -4,
             slabSleepers: -4,
             rails: -5,
-            detailSleepers: -4,
-            detailRails: -5,
         };
         const offsets = () =>
             Object.fromEntries(
@@ -232,7 +230,9 @@ describe('TrackMaterials', () => {
         m.update(orthoAtZoom(20), 720);
         expect(offsets()).toEqual(expected(false));
 
-        expect(m.catenary.polygonOffset).toBe(false);
+        for (const part of [m.catenary, m.detailSleepers, m.detailRails]) {
+            expect(part.polygonOffset).toBe(false);
+        }
         for (const part of allParts(m)) {
             expect(part.depthTest).toBe(true);
         }
@@ -450,6 +450,24 @@ describe('TrackMaterials shaders', () => {
         // The surfaces and the bed are the same near and far.
         for (const part of [m.ballast, m.slab, m.bed]) {
             expect(compiled(part).fragmentShader).not.toContain('discard;');
+        }
+    });
+
+    it('pulls every detailed part toward the camera alike, clear of the surfaces', () => {
+        const m = new TrackMaterials();
+        const pull = (part: Material) => {
+            const { vertexShader } = compiled(part);
+            const from = vertexShader.indexOf('#include <project_vertex>');
+            return vertexShader.slice(
+                from,
+                vertexShader.indexOf('#include', from + 1)
+            );
+        };
+        expect(pull(m.detailRails)).toContain('gl_Position.z =');
+        expect(pull(m.detailRails)).toBe(pull(m.detailSleepers));
+        expect(pull(m.rails)).not.toContain('gl_Position');
+        for (const part of [m.detailRails, m.detailSleepers]) {
+            expect(compiled(part).uniforms.uFovTan).toBe(m.uniforms.uFovTan);
         }
     });
 

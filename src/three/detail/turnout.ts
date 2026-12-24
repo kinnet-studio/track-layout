@@ -9,7 +9,7 @@ import {
     sleeperLength,
 } from './dims.js';
 import { type PathPoint, SegmentPath } from './segment-path.js';
-import type { RailRow } from './track-mesh.js';
+import type { RailCaps, RailRow } from './track-mesh.js';
 
 /*
  * Turnouts, worked out from the branches' own curves.
@@ -43,6 +43,8 @@ export type PlannedRail = {
     /** The branch whose wheels it guides. */
     segment: number;
     rows: RailRow[];
+    /** The ends that lie in the open; the others meet another rail. */
+    caps: RailCaps;
     /** For a blade: whether it stands off to clear the open route. */
     open?: boolean;
 };
@@ -86,6 +88,8 @@ const MAX_STEP_UP = 0.05;
 /** A wing rail runs on until the V is this wide (m), within limits (m). */
 const WING_SPREAD = 0.17;
 const WING_MAX = 5;
+/** How far a planed rail reaches into the one it lies against (m). */
+const LAP = 0.001;
 /** The least length of rail between one frog's nose and the next's throat (m). */
 const MIN_BETWEEN_FROGS = 0.5;
 /** The least space around a guard rail (m). */
@@ -329,9 +333,13 @@ export function planTurnout(
             out.push({
                 kind: 'blade',
                 segment,
+                caps: { start: true },
                 open,
                 rows: stations(tip, heel).map(s => {
-                    const width = Math.min(RAIL.head, room(s) ?? RAIL.head);
+                    const width = Math.min(
+                        RAIL.head,
+                        (room(s) ?? RAIL.head) + LAP
+                    );
                     const planed = 1 - (width - BLADE.tip) / 0.04;
                     const off = open
                         ? BLADE.throw * bend((s - tip) / (heel - tip))
@@ -360,10 +368,7 @@ export function planTurnout(
         // How wide the V lets this rail be, past the frogs already crossed.
         const passed: ((s: number) => number | null)[] = [];
         const width = (s: number) =>
-            Math.min(
-                RAIL.head,
-                ...passed.map(v => Math.max(0.002, -(v(s) ?? -1) / 2))
-            );
+            Math.min(RAIL.head, ...passed.map(v => LAP - (v(s) ?? -1) / 2));
         const piece = (to: number): PlannedRail => ({
             kind:
                 passed.length > 0
@@ -372,6 +377,7 @@ export function planTurnout(
                       ? 'stock'
                       : 'closure',
             segment,
+            caps: { start: passed.length > 0 },
             rows: stations(from, to).map(s =>
                 row(face.at(s), hand, 0, width(s))
             ),
@@ -386,6 +392,7 @@ export function planTurnout(
             out.push({
                 kind: 'wing',
                 segment,
+                caps: { end: true },
                 rows: [
                     before.rows[before.rows.length - 1]!,
                     ...wing.map(s =>
@@ -433,6 +440,7 @@ export function planTurnout(
                 out.push({
                     kind: 'guard',
                     segment: ordered[face.branch]!.segment,
+                    caps: { start: true, end: true },
                     rows: along.map(s =>
                         row(
                             face.at(s),
