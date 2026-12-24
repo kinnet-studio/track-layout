@@ -343,17 +343,17 @@ for (let d = 1; d <= PIER.shift; d++) SHIFTS.push(d, -d);
 
 /**
  * The piers of the bridges that `segments` are on, which must be all of those
- * bridges' segments. It yields now and then, as it can take some time.
+ * bridges' segments. As it takes some time, it yields null now and then, and
+ * each pier once it is planned.
  */
 export function* planningPiers(
     site: Site,
     segments: Iterable<number>
-): Generator<void, Pier[]> {
-    const piers: Pier[] = [];
+): Generator<Pier | null, void> {
     const carried = new Map<number, number[]>();
-    yield;
+    yield null;
     for (const line of linesOf(site, segments)) {
-        yield;
+        yield null;
         const stands: number[] = [];
         for (const { segment } of line.parts) {
             for (const s of carried.get(segment) ?? []) {
@@ -363,9 +363,8 @@ export function* planningPiers(
         }
         for (const [along, from, to] of wanted(line, stands)) {
             const pier = place(site, line, along, from, to);
-            yield;
+            yield pier;
             if (pier === null) continue;
-            piers.push(pier);
             for (const { segment, s } of pier.carries) {
                 const at = carried.get(segment);
                 if (at === undefined) carried.set(segment, [s]);
@@ -373,7 +372,6 @@ export function* planningPiers(
             }
         }
     }
-    return piers;
 }
 
 /** Where `line` still needs piers, and how far along it each may stand. */

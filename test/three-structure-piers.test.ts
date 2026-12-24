@@ -28,14 +28,8 @@ const newSite = (ground: TerrainSampler | null = null) => {
 };
 
 function plan(site = newSite()): Pier[] {
-    const planning = planningPiers(
-        site,
-        graph.trackCurveManager.livingEntities
-    );
-    for (;;) {
-        const step = planning.next();
-        if (step.done) return step.value;
-    }
+    const { livingEntities } = graph.trackCurveManager;
+    return [...planningPiers(site, livingEntities)].filter(p => p !== null);
 }
 
 const straight = (

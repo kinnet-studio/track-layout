@@ -1,10 +1,12 @@
 import { Box3, type BufferGeometry, Scene, type Vector3 } from 'three';
 
+import type { TerrainSampler } from '../shared/terrain.js';
 import type { TrackGraph } from '../tracks/track.js';
 import { TrackDetail } from './detail/track-detail.js';
 import { buildSegmentGeometries, segmentShapeOf } from './geometry.js';
 import { ALL_DETAIL, TrackMaterials } from './materials.js';
 import { type BatchHandle, SegmentBatch } from './segment-batch.js';
+import { TrackStructures } from './structure/track-structures.js';
 
 export type PartName =
     | 'ballast'
@@ -59,7 +61,8 @@ type SegmentEntry = {
  *
  * Between `updateDetail` and `clearDetail` two more meshes hold detailed track
  * around the camera, which the materials show in place of the simple rails and
- * sleepers there.
+ * sleepers there, and three more what raised track stands on: viaducts, their
+ * piers and embankments.
  */
 export class TrackScene {
     readonly scene = new Scene();
@@ -72,6 +75,10 @@ export class TrackScene {
     private readonly _unsubscribes: Array<() => void>;
     /** Set from the first `updateDetail` to `clearDetail`. */
     private _detail: TrackDetail | null = null;
+    private _structures: TrackStructures | null = null;
+    private _ground: TerrainSampler | null = null;
+    /** Whether the detail, or the structures, had more to build. */
+    private _busy = { detail: false, structures: false };
     private _disposed = false;
 
     constructor(private readonly _graph: TrackGraph) {
@@ -119,13 +126,28 @@ export class TrackScene {
     }
 
     /**
+     * The ground's height (m) at a point of the board, as the layout's y points
+     * down; null for flat ground at 0, as it is at first. Track 0.35 m above it
+     * and more stands on an embankment while orbiting, and from 1.5 m on a
+     * viaduct. Call it again when the heights change, with the same sampler or
+     * another.
+     */
+    setGround(ground: TerrainSampler | null): void {
+        if (this._disposed) return;
+        this._ground = ground;
+        this._structures?.setGround(ground);
+        this._notify();
+    }
+
+    /**
      * Draw detailed track around a perspective camera at `camera`, in scene
      * coordinates. Call it before each render; it returns whether there is
      * more to build, for the next frame.
      *
      * `pixel` is how much a pixel of the drawing buffer covers of what is a
      * metre away (m). The detail is coarser where that is much; with 0 it is
-     * fine everywhere.
+     * fine everywhere. What raised track stands on is drawn all over the
+     * layout.
      *
      * @internal TrackView3D calls it while orbiting.
      */
@@ -137,21 +159,35 @@ export class TrackScene {
             () => this._boxes(),
             this.scene
         );
-        const more = this._detail.update(camera, pixel);
+        this._structures ??= new TrackStructures(
+            this._graph,
+            this.materials,
+            this._ground,
+            this.scene
+        );
+        // Two at work share the time.
+        const { detail, structures } = this._busy;
+        const share = detail && structures ? 0.5 : 1;
+        this._busy = {
+            detail: this._detail.update(camera, pixel, share),
+            structures: this._structures.update(camera, pixel, share),
+        };
         // The materials hide the simple track there, pixel by pixel. Don't
         // even draw the segments that would vanish altogether.
         const { uDetailRadius } = this.materials.uniforms;
         const hidden = ALL_DETAIL * uDetailRadius.value;
         for (const { parts, box } of this._entries.values())
             this._showSimple(parts, farthest(box, camera) >= hidden);
-        return more;
+        return this._busy.detail || this._busy.structures;
     }
 
-    /** @internal Free the detailed track. */
+    /** @internal Free the detailed track, and what raised track stands on. */
     clearDetail(): void {
         if (this._detail === null) return;
         this._detail.dispose();
         this._detail = null;
+        this._structures?.dispose();
+        this._structures = null;
         for (const { parts } of this._entries.values())
             this._showSimple(parts, true);
     }
@@ -183,6 +219,7 @@ export class TrackScene {
         if (this._disposed) return;
         this._build(n);
         this._detail?.segmentChanged(n);
+        this._structures?.segmentChanged(n);
         this._notify();
     }
 
@@ -190,6 +227,7 @@ export class TrackScene {
         if (this._disposed) return;
         if (!this._discard(n)) return;
         this._detail?.segmentChanged(n);
+        this._structures?.segmentChanged(n);
         this._notify();
     }
 

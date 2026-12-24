@@ -644,6 +644,12 @@ export class TrackMaterials {
         nearRails(this.uniforms, RUNNING_COLOR)
     );
 
+    /** The concrete of viaducts, and that of their piers. */
+    readonly girders = lambert('girders', 0xb4b2ab, null);
+    readonly piers = lambert('piers', 0xa3a19a, null);
+    /** Embankments. */
+    readonly banks = lambert('banks', 0x7d8060, null);
+
     /** Whether the polygon offsets have their factor; unset until `update`. */
     private offsetFactorOn: boolean | undefined;
 
@@ -708,6 +714,9 @@ export class TrackMaterials {
             this.catenary,
             this.detailSleepers,
             this.detailRails,
+            this.girders,
+            this.piers,
+            this.banks,
         ];
     }
 

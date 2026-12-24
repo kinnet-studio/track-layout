@@ -8,6 +8,7 @@ import {
     ALONGSIDE,
     CLEAR_ABOVE,
     DECK,
+    EMBANKMENT_FROM,
     ROOM,
     SAME_DECK,
     VIADUCT_FROM,
@@ -84,6 +85,19 @@ export class Site {
         return groundAt(this._ground, x, y);
     }
 
+    /** Segment `n`'s extent from above, in scene coordinates. */
+    box(n: number): FlatBox | undefined {
+        return this._boxes.get(n);
+    }
+
+    /** Whether it is plain that segment `n` stands on the ground all along. */
+    lies(n: number): boolean {
+        if (this._ground !== null) return false;
+        const { elevation } =
+            this.graph.trackCurveManager.getTrackSegmentWithJoints(n)!;
+        return Math.max(elevation.from, elevation.to) < EMBANKMENT_FROM;
+    }
+
     path(n: number): SegmentPath {
         return this.paths.path(n)!;
     }
@@ -117,13 +131,14 @@ export class Site {
         return { kind, top, under: top - this._girder(n, p, top) };
     }
 
-    /** The segments that come within `by` metres of segment `n`'s box. */
+    /** The segments that are near segment `n`, by their boxes. */
     around(n: number): readonly number[] {
         let around = this._around.get(n);
         if (around === undefined) {
-            around = [...this.within(this._boxes.get(n)!, AROUND)].filter(
-                other => other !== n
-            );
+            // In order, so that a tie has the same end every time.
+            around = [...this.within(this._boxes.get(n)!, AROUND)]
+                .filter(other => other !== n)
+                .sort((a, b) => a - b);
             this._around.set(n, around);
         }
         return around;
@@ -226,6 +241,7 @@ export class Site {
     forget(changed: Iterable<number>): Set<number> {
         const moved = new Set(changed);
         const touched = new Set(moved);
+        this.paths.drop(moved);
         const look = (n: number) => {
             const box = this._boxes.get(n);
             if (box === undefined) return;

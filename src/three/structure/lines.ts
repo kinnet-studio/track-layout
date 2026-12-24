@@ -57,7 +57,7 @@ type Run = { key: string; segment: number; from: number; to: number };
  */
 export function linesOf(site: Site, segments: Iterable<number>): Line[] {
     const runs: Run[] = [];
-    for (const segment of segments) {
+    for (const segment of [...segments].sort((a, b) => a - b)) {
         site.runs(segment).forEach(({ kind, from, to }, i) => {
             if (kind === 'viaduct')
                 runs.push({ key: `${segment} ${i}`, segment, from, to });
