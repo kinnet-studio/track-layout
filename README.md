@@ -437,7 +437,8 @@ needs the optional peer `three`, `>=0.186.1 <0.188`, and imports nothing from Pi
       three-way. The blades lie for the straightest branch, and for the
       lowest segment number of equal ones. Where a turnout doesn't fit (a
       branch too short for its frog, branches at different heights or gauges,
-      or ones that never part by a gauge), the branches' plain rails overlap.
+      or ones that cross each other or never part by a gauge), the branches'
+      plain rails overlap.
       So do the rails of tracks that cross on the level.
     - **Rendering.** By default a change renders on the next animation
       frame. With `autoRender: false` nothing renders until you call
