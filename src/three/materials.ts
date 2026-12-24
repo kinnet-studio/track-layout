@@ -83,6 +83,11 @@ export type TrackUniforms = {
     /** The viewport height in the pixels `uMinWidthPx` counts. */
     uViewportHeight: IUniform<number>;
     uMinWidthPx: IUniform<number>;
+    /**
+     * How far from the camera (m) the detailed track takes over from the
+     * simple one; 0 for nowhere.
+     */
+    uDetailRadius: IUniform<number>;
 };
 
 /**
@@ -212,6 +217,8 @@ function sleeperFragmentMain(style: SurfaceStyle): string {
 // ---------------------------------------------------------------------------
 // Rails
 
+const RUNNING_COLOR = 0xd0d0d0;
+
 /** Colour each rail's top face (`aRunning` 1) as the running strip. */
 const RUNNING_STRIP = {
     vertexPars: /* glsl */ `
@@ -227,6 +234,130 @@ varying float vRunning;`,
 };
 
 // ---------------------------------------------------------------------------
+// Near and far
+
+/**
+ * Hand over from the simple rails and sleepers to the detailed ones around the
+ * camera. Both sides run this test with the same noise per pixel, so over the
+ * last fifth of the radius they mix without a gap or an overlap.
+ */
+const DETAIL_PARS = /* glsl */ `
+uniform float uDetailRadius;
+
+bool inDetail(float metresAway) {
+    if (uDetailRadius <= 0.0) return false;
+    float noise = fract(52.9829189 *
+        fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    return noise >= smoothstep(0.8 * uDetailRadius, uDetailRadius, metresAway);
+}
+`;
+const HIDE_NEAR = /* glsl */ `
+    if (inDetail(length(vViewPosition))) discard;`;
+const HIDE_FAR = /* glsl */ `
+    if (!inDetail(length(vViewPosition))) discard;`;
+
+/**
+ * The surfaces' polygon offsets pull them toward the camera by up to three
+ * pixels of a flat face's depth slope, so the detail standing on them has to
+ * come forward too. An offset of its own would pull each face by its own
+ * slope, and a sleeper's side seen edge-on would come through the rails. So
+ * every vertex moves by what a flat face there would, a little over the
+ * surfaces' three pixels, and the detail keeps its own order.
+ */
+const DETAIL_PULL = {
+    pars: WIDTH_GLSL,
+    projected: /* glsl */ `
+    float detailDepth = -mvPosition.z;
+    if (detailDepth > 0.0) {
+        vec3 up = (viewMatrix * vec4(0.0, 0.0, 1.0, 0.0)).xyz;
+        float steep = max(0.01, abs(dot(normalize(mvPosition.xyz), up)));
+        float pull = min(
+            3.5 * metresPerPixelAt(detailDepth) / steep,
+            0.5 * detailDepth
+        );
+        gl_Position.z = gl_Position.w *
+            (projectionMatrix[3][2] - projectionMatrix[2][2] * (detailDepth - pull)) /
+            (detailDepth - pull);
+    }`,
+};
+
+// ---------------------------------------------------------------------------
+// Ballast
+
+/** The ballast's stones are about this far apart (m). */
+const STONE_PITCH = 0.055;
+/** The stones fade out as a pixel grows from the first size to the second (m). */
+const STONE_FADE_START = 0.02;
+const STONE_FADE_END = 0.07;
+/** What the stones' shading averages to, found by sampling it. */
+const STONE_MEAN = 0.86;
+
+/**
+ * Shades the ballast as loose stones: each point belongs to the nearest of a
+ * scatter of centres, a stone has its own shade, and the gaps are dark. It is
+ * scaled to average 1, so the ballast keeps its colour where they fade out.
+ */
+const STONES = {
+    vertexPars: /* glsl */ `
+varying vec2 vGround;`,
+    vertexMain: /* glsl */ `
+    vGround = transformed.xy;`,
+    fragmentPars: /* glsl */ `
+uniform float uPerspective;
+varying vec2 vGround;
+
+// Two numbers in [0, 1) for a grid cell (PCG2D).
+vec2 stoneHash(ivec2 cell) {
+    uvec2 v = uvec2(cell) * 1664525u + 1013904223u;
+    v.x += v.y * 1664525u;
+    v.y += v.x * 1664525u;
+    v ^= v >> 16u;
+    v.x += v.y * 1664525u;
+    v.y += v.x * 1664525u;
+    v ^= v >> 16u;
+    return vec2(v >> 8u) / 16777216.0;
+}
+
+float ballastStones(vec2 ground) {
+    float pixel = max(length(dFdx(ground)), length(dFdy(ground)));
+    float shown = 1.0 - smoothstep(${f(STONE_FADE_START)}, ${f(STONE_FADE_END)}, pixel);
+    if (shown <= 0.0) return 1.0;
+    vec2 at = ground / ${f(STONE_PITCH)} - 0.5;
+    ivec2 corner = ivec2(floor(at));
+    vec2 within = fract(at);
+    float nearest = 8.0;
+    float second = 8.0;
+    vec2 centre = vec2(0.0);
+    vec2 stone = vec2(0.0);
+    for (int i = 0; i < 4; i++) {
+        ivec2 step = ivec2(i & 1, i >> 1);
+        vec2 random = stoneHash(corner + step);
+        vec2 away = vec2(step) + 0.8 * (random - 0.5) - within;
+        float d = dot(away, away);
+        if (d < nearest) {
+            second = nearest;
+            nearest = d;
+            centre = away;
+            stone = random;
+        } else {
+            second = min(second, d);
+        }
+    }
+    // Each stone has its own shade and lies tilted its own way, so one side
+    // of it is lighter; between stones it is dark.
+    float shade = 0.72 + 0.5 * fract(stone.x * 7.0 + stone.y * 13.0);
+    float turn = 6.2832 * fract(stone.x * 17.0 + stone.y * 5.0);
+    float tilt = 0.7 * dot(centre, vec2(cos(turn), sin(turn)));
+    float inside = smoothstep(0.0, 0.45, sqrt(second) - sqrt(nearest));
+    float light = (0.55 + 0.6 * inside) * (shade + tilt) / ${f(STONE_MEAN)};
+    return mix(1.0, light, shown);
+}
+`,
+    fragmentMain: /* glsl */ `
+    if (uPerspective > 0.5) diffuseColor.rgb *= ballastStones(vGround);`,
+};
+
+// ---------------------------------------------------------------------------
 // Shader patches
 
 type Shader = WebGLProgramParametersWithUniforms;
@@ -238,6 +369,8 @@ type Extension = {
     vertexPars: string;
     /** After `#include <begin_vertex>`, which declares `transformed`. */
     vertexMain: string;
+    /** After `#include <project_vertex>`, which sets `gl_Position`. */
+    vertexProjected?: string;
     /** After `#include <common>` in the fragment shader. */
     fragmentPars?: string;
     /** After `#include <color_fragment>`, before lighting reads `diffuseColor`. */
@@ -262,6 +395,13 @@ function extend(shader: Shader, extension: Extension): void {
         'begin_vertex',
         extension.vertexMain
     );
+    if (extension.vertexProjected !== undefined) {
+        shader.vertexShader = after(
+            shader.vertexShader,
+            'project_vertex',
+            extension.vertexProjected
+        );
+    }
     if (extension.fragmentPars !== undefined) {
         shader.fragmentShader = after(
             shader.fragmentShader,
@@ -286,6 +426,17 @@ function widened(uniforms: TrackUniforms): Extension {
     };
 }
 
+/** The ballast's widening, plus its stones. */
+function widenedStones(uniforms: TrackUniforms): Extension {
+    return {
+        uniforms,
+        vertexPars: WIDEN_VERTEX.pars + STONES.vertexPars,
+        vertexMain: WIDEN_VERTEX.main + STONES.vertexMain,
+        fragmentPars: STONES.fragmentPars,
+        fragmentMain: STONES.fragmentMain,
+    };
+}
+
 /** The surface's widening, plus the sleeper stripes as alpha. */
 function widenedSleepers(
     uniforms: TrackUniforms,
@@ -295,15 +446,50 @@ function widenedSleepers(
         uniforms,
         vertexPars: WIDEN_VERTEX.pars + SLEEPER_VERTEX.pars,
         vertexMain: WIDEN_VERTEX.main + SLEEPER_VERTEX.main,
-        fragmentPars: SLEEPER_FRAGMENT_PARS,
-        fragmentMain: sleeperFragmentMain(style),
+        fragmentPars: SLEEPER_FRAGMENT_PARS + DETAIL_PARS,
+        // The stripes take derivatives, which `discard` must not come before.
+        fragmentMain: sleeperFragmentMain(style) + HIDE_NEAR,
     };
 }
 
-function runningStrip(runningColor: number): Extension {
+/** The simple rails: a running strip, and nothing near the camera. */
+function farRails(uniforms: TrackUniforms, runningColor: number): Extension {
     return {
-        uniforms: { uRunningColor: { value: new Color(runningColor) } },
-        ...RUNNING_STRIP,
+        uniforms: {
+            uDetailRadius: uniforms.uDetailRadius,
+            uRunningColor: { value: new Color(runningColor) },
+        },
+        vertexPars: RUNNING_STRIP.vertexPars,
+        vertexMain: RUNNING_STRIP.vertexMain,
+        fragmentPars: RUNNING_STRIP.fragmentPars + DETAIL_PARS,
+        fragmentMain: HIDE_NEAR + RUNNING_STRIP.fragmentMain,
+    };
+}
+
+/** A detailed part: nothing far from the camera, and clear of the surfaces. */
+function near(uniforms: TrackUniforms): Extension {
+    return {
+        uniforms,
+        vertexPars: DETAIL_PULL.pars,
+        vertexMain: '',
+        vertexProjected: DETAIL_PULL.projected,
+        fragmentPars: DETAIL_PARS,
+        fragmentMain: HIDE_FAR,
+    };
+}
+
+/** The detailed rails: the same, with a running strip. */
+function nearRails(uniforms: TrackUniforms, runningColor: number): Extension {
+    return {
+        uniforms: {
+            ...uniforms,
+            uRunningColor: { value: new Color(runningColor) },
+        },
+        vertexPars: DETAIL_PULL.pars + RUNNING_STRIP.vertexPars,
+        vertexMain: RUNNING_STRIP.vertexMain,
+        vertexProjected: DETAIL_PULL.projected,
+        fragmentPars: RUNNING_STRIP.fragmentPars + DETAIL_PARS,
+        fragmentMain: HIDE_FAR + RUNNING_STRIP.fragmentMain,
     };
 }
 
@@ -389,6 +575,11 @@ const isOrthographic = (camera: Camera): camera is OrthographicCamera =>
  * ballast −2, slab −3, sleepers −4, rails −5. They are always the units; a
  * perspective camera also uses them as the factor, and an orthographic camera
  * sets the factor to 0 (see `update`).
+ *
+ * Within `uDetailRadius` of a perspective camera, `detailRails` and
+ * `detailSleepers` show in place of `rails` and the sleeper decals: each pixel
+ * shows one or the other. The surfaces are the same near and far. An
+ * orthographic camera has no detail; its rails are under a pixel wide.
  */
 export class TrackMaterials {
     readonly uniforms: TrackUniforms = {
@@ -397,14 +588,14 @@ export class TrackMaterials {
         uFovTan: { value: 0 },
         uViewportHeight: { value: 1 },
         uMinWidthPx: { value: MIN_TRACK_WIDTH_PX },
+        uDetailRadius: { value: 0 },
     };
-    /** The ballasted surface. */
+    /** The ballasted surface: a plain colour, with stones in perspective. */
     readonly ballast = lambert(
         'ballast',
         0x706860,
         POLYGON_OFFSET.ballast,
-        widened(this.uniforms),
-        'widened'
+        widenedStones(this.uniforms)
     );
     /** Concrete ties, drawn over a `ballast` mesh's geometry. */
     readonly ballastSleepers = sleeperDecal(this.uniforms, 'ballast', 0xa8a8a0);
@@ -430,10 +621,24 @@ export class TrackMaterials {
         'rails',
         0x6b3a1f,
         POLYGON_OFFSET.rails,
-        runningStrip(0xd0d0d0)
+        farRails(this.uniforms, RUNNING_COLOR)
     );
     /** The masts and the contact wire. */
     readonly catenary = lambert('catenary', 0x606060, null);
+    /** Sleepers and slab blocks with a height, in place of the decals. */
+    readonly detailSleepers = lambert(
+        'detailSleepers',
+        0xa8a8a0,
+        null,
+        near(this.uniforms)
+    );
+    /** Rails with a head, web and foot, in place of `rails`. */
+    readonly detailRails = lambert(
+        'detailRails',
+        0x6b3a1f,
+        null,
+        nearRails(this.uniforms, RUNNING_COLOR)
+    );
 
     /** Whether the polygon offsets have their factor; unset until `update`. */
     private offsetFactorOn: boolean | undefined;
@@ -469,6 +674,7 @@ export class TrackMaterials {
             u.uPerspective.value = 0;
             u.uMetresPerPixel.value =
                 (camera.top - camera.bottom) / camera.zoom / viewportHeightPx;
+            u.uDetailRadius.value = 0;
             sleepersShown = u.uMetresPerPixel.value < SLEEPER_FADE_END;
             this.setOffsetFactor(false);
         }
@@ -479,6 +685,7 @@ export class TrackMaterials {
     /** Show or hide the rails and catenary. */
     setDetailVisible(visible: boolean): void {
         this.rails.visible = visible;
+        this.detailRails.visible = visible;
         this.catenary.visible = visible;
     }
 
@@ -495,6 +702,8 @@ export class TrackMaterials {
             this.bed,
             this.rails,
             this.catenary,
+            this.detailSleepers,
+            this.detailRails,
         ];
     }
 

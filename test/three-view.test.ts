@@ -6,6 +6,7 @@ import { type BoardView, applyTopDownCamera } from '../src/three/camera.js';
 import { TrackScene } from '../src/three/track-scene.js';
 import { TrackView3D } from '../src/three/track-view.js';
 import { TrackGraph } from '../src/tracks/track.js';
+import { layLine } from './track-helpers.js';
 
 /**
  * A stand-in WebGL 2 context, enough for three's `WebGLRenderer` to build and
@@ -184,5 +185,71 @@ describe('TrackView3D.setTopDown', () => {
         expect(topDownCamera().position.toArray()).toEqual(
             expectedCamera(board).position.toArray()
         );
+    });
+});
+
+describe('TrackView3D while orbiting', () => {
+    const hadCancel = typeof globalThis.cancelAnimationFrame === 'function';
+    beforeEach(() => {
+        if (!hadCancel) globalThis.cancelAnimationFrame = () => {};
+    });
+    afterEach(() => {
+        if (!hadCancel) {
+            delete (globalThis as { cancelAnimationFrame?: unknown })
+                .cancelAnimationFrame;
+        }
+    });
+
+    it('renders until the detail near the camera is built, and drops it on leaving', () => {
+        const info = spyOn(console, 'info').mockImplementation(() => {});
+        const graph = new TrackGraph();
+        for (let y = 0; y < 60; y += 5) {
+            layLine(graph, { x: -200, y }, { x: 200, y });
+        }
+        const scene = new TrackScene(graph);
+        const view = new TrackView3D(fakeCanvas(), scene, {
+            autoRender: false,
+        });
+        // three can't draw on the stand-in context.
+        const render = spyOn(view['_renderer'], 'render').mockImplementation(
+            () => {}
+        );
+        const radius = () => scene.materials.uniforms.uDetailRadius.value;
+        // Every update stops after one piece of work.
+        let clock = 0;
+        const now = spyOn(performance, 'now').mockImplementation(
+            () => (clock += 1000)
+        );
+
+        view.setTopDown({
+            position: { x: 0, y: 0 },
+            zoomLevel: 10,
+            rotation: 0,
+            viewPortWidth: WIDTH,
+            viewPortHeight: HEIGHT,
+        });
+        expect(view.renderIfNeeded()).toBe(true);
+        expect(view.renderIfNeeded()).toBe(false);
+        expect(scene.scene.children).toHaveLength(8);
+
+        view.enterOrbit();
+        view['_orbitCamera'].position.set(0, 0, 40);
+        let frames = 0;
+        while (view.renderIfNeeded()) expect(++frames).toBeLessThan(1000);
+        expect(frames).toBeGreaterThan(20);
+        expect(render).toHaveBeenCalledTimes(1 + frames);
+        expect(radius()).toBe(150);
+        expect(scene.scene.children).toHaveLength(10);
+
+        view.leaveOrbit();
+        expect(view.renderIfNeeded()).toBe(true);
+        expect(view.renderIfNeeded()).toBe(false);
+        expect(radius()).toBe(0);
+        expect(scene.scene.children).toHaveLength(8);
+
+        now.mockRestore();
+        view.dispose();
+        scene.dispose();
+        info.mockRestore();
     });
 });

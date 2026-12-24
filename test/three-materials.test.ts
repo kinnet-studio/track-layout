@@ -66,6 +66,8 @@ const allParts = (m: TrackMaterials) => [
     m.bed,
     m.rails,
     m.catenary,
+    m.detailSleepers,
+    m.detailRails,
 ];
 
 /** The materials whose shaders keep the track at least 2 px wide. */
@@ -184,7 +186,7 @@ describe('TrackMaterials', () => {
         }
         expect(parts.map(p => p.color.getHex())).toEqual([
             0x706860, 0xa8a8a0, 0xc0bab0, 0xa09a90, 0x5a5248, 0x6b3a1f,
-            0x606060,
+            0x606060, 0xa8a8a0, 0x6b3a1f,
         ]);
     });
 
@@ -228,7 +230,9 @@ describe('TrackMaterials', () => {
         m.update(orthoAtZoom(20), 720);
         expect(offsets()).toEqual(expected(false));
 
-        expect(m.catenary.polygonOffset).toBe(false);
+        for (const part of [m.catenary, m.detailSleepers, m.detailRails]) {
+            expect(part.polygonOffset).toBe(false);
+        }
         for (const part of allParts(m)) {
             expect(part.depthTest).toBe(true);
         }
@@ -278,6 +282,7 @@ describe('TrackMaterials', () => {
         const m = new TrackMaterials();
         m.setDetailVisible(false);
         expect([m.rails.visible, m.catenary.visible]).toEqual([false, false]);
+        expect(m.detailRails.visible).toBe(false);
         expect(
             [m.ballast, m.ballastSleepers, m.slab, m.slabSleepers, m.bed].map(
                 p => p.visible
@@ -295,7 +300,7 @@ describe('TrackMaterials', () => {
             part.addEventListener('dispose', () => disposed.push(part));
         }
         m.dispose();
-        expect(disposed).toHaveLength(7);
+        expect(disposed).toHaveLength(9);
         expect(new Set(disposed)).toEqual(new Set(parts));
     });
 });
@@ -365,8 +370,7 @@ describe('TrackMaterials shaders', () => {
 
     it('widens each decal exactly as its surface', () => {
         const m = new TrackMaterials();
-        // The code each adds after begin_vertex: the decal's starts with
-        // all of its surface's, then only sets varyings.
+        // The code each adds after begin_vertex.
         const added = (part: Material) => {
             const { vertexShader } = compiled(part);
             return vertexShader
@@ -376,14 +380,14 @@ describe('TrackMaterials shaders', () => {
                 )
                 .trimEnd();
         };
-        for (const [surface, decal] of [
-            [m.ballast, m.ballastSleepers],
-            [m.slab, m.slabSleepers],
-        ]) {
-            expect(added(surface)).toContain('transformed.xy +=');
-            expect(added(decal).startsWith(added(surface))).toBe(true);
-            expect(added(decal).slice(added(surface).length)).not.toContain(
-                'transformed'
+        // The slab only widens. The others start with the same code, then
+        // only set varyings.
+        const widening = added(m.slab);
+        expect(widening).toContain('transformed.xy +=');
+        for (const part of [m.ballast, m.ballastSleepers, m.slabSleepers]) {
+            expect(added(part).startsWith(widening)).toBe(true);
+            expect(added(part).slice(widening.length)).not.toMatch(
+                /transformed(\.\w+)?\s*[-+*\/]?=/
             );
         }
     });
@@ -393,8 +397,88 @@ describe('TrackMaterials shaders', () => {
         for (const part of [m.ballast, m.slab, m.bed]) {
             const { vertexShader, fragmentShader } = compiled(part);
             expect(vertexShader).not.toContain('aAlong');
-            expect(fragmentShader).toBe(ShaderLib.lambert.fragmentShader);
+            expect(fragmentShader).not.toContain('stripeCoverage');
         }
+        for (const part of [m.slab, m.bed]) {
+            expect(compiled(part).fragmentShader).toBe(
+                ShaderLib.lambert.fragmentShader
+            );
+        }
+    });
+
+    it('draws stones on the ballast only for a perspective camera', () => {
+        const m = new TrackMaterials();
+        const { vertexShader, fragmentShader, uniforms } = compiled(m.ballast);
+        expect(vertexShader).toContain('vGround = transformed.xy;');
+        expectBetween(
+            fragmentShader,
+            'if (uPerspective > 0.5) diffuseColor.rgb *= ballastStones(vGround);',
+            'color_fragment',
+            'lights_lambert_fragment'
+        );
+        expect(uniforms.uPerspective).toBe(m.uniforms.uPerspective);
+    });
+
+    it('gives each pixel either the simple track or the detail', () => {
+        const m = new TrackMaterials();
+        const test = 'inDetail(length(vViewPosition))';
+        const body = (part: Material) => {
+            const source = compiled(part).fragmentShader;
+            const from = source.indexOf('bool inDetail(');
+            return source.slice(from, source.indexOf('\n}', from));
+        };
+        const simple = [m.rails, m.ballastSleepers, m.slabSleepers];
+        const detail = [m.detailRails, m.detailSleepers];
+        for (const part of simple) {
+            expect(compiled(part).fragmentShader).toContain(
+                `if (${test}) discard;`
+            );
+        }
+        for (const part of detail) {
+            expect(compiled(part).fragmentShader).toContain(
+                `if (!${test}) discard;`
+            );
+        }
+        const all = [...simple, ...detail];
+        expect(body(m.rails).length).toBeGreaterThan(50);
+        expect(new Set(all.map(body)).size).toBe(1);
+        for (const part of all) {
+            expect(compiled(part).uniforms.uDetailRadius).toBe(
+                m.uniforms.uDetailRadius
+            );
+        }
+        // The surfaces and the bed are the same near and far.
+        for (const part of [m.ballast, m.slab, m.bed]) {
+            expect(compiled(part).fragmentShader).not.toContain('discard;');
+        }
+    });
+
+    it('pulls every detailed part toward the camera alike, clear of the surfaces', () => {
+        const m = new TrackMaterials();
+        const pull = (part: Material) => {
+            const { vertexShader } = compiled(part);
+            const from = vertexShader.indexOf('#include <project_vertex>');
+            return vertexShader.slice(
+                from,
+                vertexShader.indexOf('#include', from + 1)
+            );
+        };
+        expect(pull(m.detailRails)).toContain('gl_Position.z =');
+        expect(pull(m.detailRails)).toBe(pull(m.detailSleepers));
+        expect(pull(m.rails)).not.toContain('gl_Position');
+        for (const part of [m.detailRails, m.detailSleepers]) {
+            expect(compiled(part).uniforms.uFovTan).toBe(m.uniforms.uFovTan);
+        }
+    });
+
+    it('has no detail straight down', () => {
+        const m = new TrackMaterials();
+        expect(m.uniforms.uDetailRadius.value).toBe(0);
+        m.uniforms.uDetailRadius.value = 150;
+        m.update(new PerspectiveCamera(45, WIDTH / HEIGHT), HEIGHT);
+        expect(m.uniforms.uDetailRadius.value).toBe(150);
+        m.update(orthoAtZoom(10), HEIGHT);
+        expect(m.uniforms.uDetailRadius.value).toBe(0);
     });
 
     it('draws the rails’ running strip silver', () => {
@@ -412,11 +496,17 @@ describe('TrackMaterials shaders', () => {
     it('shares one program between identical shaders, and gives each different one its own', () => {
         const m = new TrackMaterials();
         const key = (x: MeshLambertMaterial) => x.customProgramCacheKey();
-        expect(key(m.ballast)).toBe('track-layout:widened');
         expect(key(m.slab)).toBe('track-layout:widened');
         expect(key(m.bed)).toBe('track-layout:widened');
-        const others = [m.ballastSleepers, m.slabSleepers, m.rails].map(key);
-        expect(new Set([...others, 'track-layout:widened']).size).toBe(4);
+        const others = [
+            m.ballast,
+            m.ballastSleepers,
+            m.slabSleepers,
+            m.rails,
+            m.detailSleepers,
+            m.detailRails,
+        ].map(key);
+        expect(new Set([...others, 'track-layout:widened']).size).toBe(7);
         expect(others).not.toContain(
             new MeshLambertMaterial().customProgramCacheKey()
         );

@@ -99,6 +99,11 @@ export function orbitNearFar(
 export const GROUND_MARGIN = 200;
 /** The ground plane's opacity: underground track shows through it, tinted. */
 export const GROUND_OPACITY = 0.35;
+/**
+ * How far below 0 m the ground is drawn (m). Close to the camera the polygon
+ * offsets are too little to lift ballast at 0 m clear of a plane this large.
+ */
+export const GROUND_SINK = 0.02;
 /** The grid's spacing, in metres. */
 export const GRID_SPACING = 100;
 
@@ -159,8 +164,8 @@ void main() {
 `;
 
 /**
- * The ground plane at 0 m, hidden until `fitGround` places it and the view
- * shows it. See-through, it writes no depth and takes no polygon offset, so
+ * The ground plane, `GROUND_SINK` under 0 m, hidden until `fitGround` places it
+ * and the view shows it. See-through, it writes no depth and takes no polygon offset, so
  * the track's offsets (−1…−5) win at 0 m. It draws after the transparent
  * sleeper decals, so track below 0 m is tinted whole. The grid is drawn in
  * its fragment shader rather than as lines: lines take no polygon offset and
@@ -187,10 +192,10 @@ export function createGround(): Mesh<PlaneGeometry, ShaderMaterial> {
     return ground;
 }
 
-/** Stretch `ground`'s unit plane over `rect` at 0 m. */
+/** Stretch `ground`'s unit plane over `rect`, `GROUND_SINK` below 0 m. */
 export function fitGround(ground: Mesh, rect: Box2): void {
     const centre = rect.getCenter(new Vector2());
     const size = rect.getSize(new Vector2());
-    ground.position.set(centre.x, centre.y, 0);
+    ground.position.set(centre.x, centre.y, -GROUND_SINK);
     ground.scale.set(size.x, size.y, 1);
 }

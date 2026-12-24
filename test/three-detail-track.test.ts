@@ -1,0 +1,208 @@
+import { BCurve } from '@ue-too/curve';
+import { describe, expect, it } from 'bun:test';
+import type { BufferGeometry } from 'three';
+
+import { ballastHalfWidthForGauge } from '../src/shared/track-dimensions.js';
+import { sleeperLength } from '../src/three/detail/dims.js';
+import { SegmentPath, samplePath } from '../src/three/detail/segment-path.js';
+import {
+    DetailMesh,
+    addSleeper,
+    plainRailRows,
+} from '../src/three/detail/track-mesh.js';
+
+const FLAT = { from: 0, to: 0 };
+const straight = (length = 20) =>
+    new BCurve([
+        { x: 0, y: 0 },
+        { x: length / 2, y: 0 },
+        { x: length, y: 0 },
+    ]);
+/** World y is down, so this one bears right on the board and in the scene. */
+const bend = () =>
+    new BCurve([
+        { x: 0, y: 0 },
+        { x: 30, y: 0 },
+        { x: 60, y: 8 },
+        { x: 90, y: 30 },
+    ]);
+
+type V = [number, number, number];
+const vertex = (g: BufferGeometry, i: number): V => {
+    const p = g.getAttribute('position');
+    return [p.getX(i), p.getY(i), p.getZ(i)];
+};
+const vertices = (g: BufferGeometry): V[] =>
+    Array.from({ length: g.getAttribute('position').count }, (_, i) =>
+        vertex(g, i)
+    );
+const span = (values: number[]) => Math.max(...values) - Math.min(...values);
+
+/** Every triangle winds the way its vertices' normals point. */
+function expectWoundOutward(g: BufferGeometry) {
+    const index = g.getIndex()!.array;
+    const n = g.getAttribute('normal');
+    for (let i = 0; i < index.length; i += 3) {
+        const [a, b, c] = [0, 1, 2].map(k => vertex(g, index[i + k]!)) as [
+            V,
+            V,
+            V,
+        ];
+        const u = b.map((v, k) => v - a[k]!) as V;
+        const v = c.map((w, k) => w - a[k]!) as V;
+        const cross: V = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        const at = index[i]!;
+        const dot =
+            cross[0] * n.getX(at) +
+            cross[1] * n.getY(at) +
+            cross[2] * n.getZ(at);
+        expect(dot).toBeGreaterThanOrEqual(-1e-9);
+    }
+}
+
+describe('SegmentPath', () => {
+    it('runs the curve in scene coordinates, with heights and unit headings', () => {
+        const path = new SegmentPath(bend(), { from: 1, to: 3 });
+        const a = path.at(0);
+        const b = path.at(path.length);
+        expect([a.x, a.y, a.z]).toEqual([0, -0, 1]);
+        expect(b.x).toBeCloseTo(90, 9);
+        expect(b.y).toBeCloseTo(-30, 9);
+        expect(b.z).toBeCloseTo(3, 9);
+        expect(a.hx).toBeCloseTo(1, 9);
+        expect(Math.hypot(b.hx, b.hy)).toBeCloseTo(1, 9);
+        expect(b.hy).toBeLessThan(0);
+    });
+
+    it('runs from the far end when reversed', () => {
+        const on = new SegmentPath(bend(), { from: 1, to: 3 });
+        const back = new SegmentPath(bend(), { from: 1, to: 3 }, true);
+        const p = on.at(on.length - 20);
+        const q = back.at(20);
+        expect(q.x).toBeCloseTo(p.x, 6);
+        expect(q.y).toBeCloseTo(p.y, 6);
+        expect(q.z).toBeCloseTo(p.z, 6);
+        expect(q.hx).toBeCloseTo(-p.hx, 6);
+        expect(q.hy).toBeCloseTo(-p.hy, 6);
+    });
+
+    it('spaces points by arc length', () => {
+        const path = new SegmentPath(bend(), FLAT);
+        for (let s = 0; s + 1 <= path.length; s += 7) {
+            const a = path.at(s);
+            const b = path.at(s + 1);
+            expect(Math.hypot(b.x - a.x, b.y - a.y)).toBeCloseTo(1, 2);
+        }
+    });
+
+    it('samples a straight by its ends, and a curve within the error', () => {
+        const line = new SegmentPath(straight(), FLAT);
+        expect(samplePath(line, 5, 15).map(p => p.s)).toEqual([5, 15]);
+        const path = new SegmentPath(bend(), FLAT);
+        const samples = samplePath(path, 0, path.length, 0.004);
+        for (let i = 1; i < samples.length; i++) {
+            const a = samples[i - 1]!;
+            const b = samples[i]!;
+            const m = path.at((a.s + b.s) / 2);
+            const off = Math.abs((m.x - a.x) * -a.hy + (m.y - a.y) * a.hx);
+            const mid = Math.abs(
+                ((a.x + b.x) / 2 - a.x) * -a.hy + ((a.y + b.y) / 2 - a.y) * a.hx
+            );
+            expect(Math.abs(off - mid)).toBeLessThan(0.006);
+        }
+        expect(samples.length).toBeGreaterThan(5);
+    });
+});
+
+describe('plain detailed track', () => {
+    const path = new SegmentPath(straight(), FLAT);
+
+    it("sets the running faces a gauge apart, looking at the track's middle", () => {
+        const left = plainRailRows(path, 1, 1.067, 0, 20);
+        const right = plainRailRows(path, -1, 1.067, 0, 20);
+        expect(left[0]!.y - right[0]!.y).toBeCloseTo(1.067, 9);
+        expect(left[0]!.fy).toBeCloseTo(1, 9);
+        expect(right[0]!.fy).toBeCloseTo(-1, 9);
+    });
+
+    it('gives the rail a head, a web and a foot on the sleepers', () => {
+        const mesh = new DetailMesh({ running: true });
+        mesh.rail(plainRailRows(path, 1, 1.067, 0, 20), true);
+        const g = mesh.build();
+        const vs = vertices(g);
+        const zs = vs.map(v => v[2]);
+        expect(Math.min(...zs)).toBeCloseTo(0.05, 6);
+        expect(Math.max(...zs)).toBeCloseTo(0.2, 6);
+        const at = (z: number) =>
+            span(vs.filter(v => Math.abs(v[2] - z) < 1e-6).map(v => v[1]));
+        expect(at(0.2)).toBeCloseTo(0.065, 6);
+        expect(at(0.05)).toBeCloseTo(0.127, 6);
+        expectWoundOutward(g);
+        // Only the top runs bright, and it faces up.
+        const running = g.getAttribute('aRunning');
+        const normal = g.getAttribute('normal');
+        for (let i = 0; i < vs.length; i++) {
+            expect(running.getX(i)).toBe(normal.getZ(i) > 0.99 ? 1 : 0);
+        }
+    });
+
+    it('closes a rail that ends in the open', () => {
+        const count = (caps?: { start?: boolean; end?: boolean }) => {
+            const mesh = new DetailMesh();
+            mesh.rail(plainRailRows(path, 1, 1.067, 0, 20), true, caps);
+            return mesh.build().getIndex()!.count;
+        };
+        const open = count();
+        const start = count({ start: true });
+        expect(start).toBeGreaterThan(open);
+        expect(count({ end: true })).toBe(start);
+        expect(count({ start: true, end: true }) - start).toBe(start - open);
+    });
+
+    it('stands sleepers of the right length square across the track', () => {
+        const mesh = new DetailMesh();
+        addSleeper(mesh, path, 5, 1.067, false);
+        const g = mesh.build();
+        const vs = vertices(g);
+        expect(span(vs.map(v => v[0]))).toBeCloseTo(0.24, 6);
+        expect(span(vs.map(v => v[1]))).toBeCloseTo(sleeperLength(1.067), 5);
+        expect(Math.max(...vs.map(v => v[2]))).toBeCloseTo(0.05, 6);
+        expectWoundOutward(g);
+    });
+
+    it('tilts sleepers with the grade, from either end', () => {
+        const grade = { from: 0, to: 1 };
+        for (const reversed of [false, true]) {
+            const mesh = new DetailMesh();
+            const path20 = new SegmentPath(straight(), grade, reversed);
+            addSleeper(mesh, path20, 10, 1.067, false);
+            for (const [x, , z] of vertices(mesh.build())) {
+                expect(z - x * 0.05 > 0.025 ? 0.05 : 0).toBeCloseTo(
+                    z - x * 0.05,
+                    6
+                );
+            }
+        }
+    });
+
+    it('stands a block under each rail on slab', () => {
+        const mesh = new DetailMesh();
+        addSleeper(mesh, path, 5, 1.435, true);
+        const ys = vertices(mesh.build()).map(v => v[1]);
+        expect(ys.every(y => Math.abs(Math.abs(y) - 0.75) < 0.2)).toBe(true);
+        expect(span(ys)).toBeCloseTo(1.435 + 0.065 + 0.36, 6);
+    });
+
+    it('keeps the sleepers on the ballast top, and past the rails', () => {
+        for (const gauge of [0.6, 0.762, 1, 1.067, 1.435, 1.676, 3]) {
+            const half = sleeperLength(gauge) / 2;
+            expect(half).toBeLessThan(ballastHalfWidthForGauge(gauge));
+            // The outer edge of the rail's foot.
+            expect(half).toBeGreaterThan(gauge / 2 + 0.096);
+        }
+    });
+});

@@ -1,0 +1,370 @@
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
+import { Box3, Vector3 } from 'three';
+
+import { readTurnout } from '../src/three/detail/turnout.js';
+import type { SegmentBatch } from '../src/three/segment-batch.js';
+import { TrackScene } from '../src/three/track-scene.js';
+import { TrackGraph } from '../src/tracks/track.js';
+
+const EAST = { x: 1, y: 0 };
+const GAUGE = 1.067;
+
+let graph: TrackGraph;
+let scene: TrackScene;
+let infoSpy: ReturnType<typeof spyOn>;
+beforeEach(() => {
+    infoSpy = spyOn(console, 'info').mockImplementation(() => {});
+    graph = new TrackGraph();
+    scene = new TrackScene(graph);
+});
+afterEach(() => {
+    scene.dispose();
+    infoSpy.mockRestore();
+});
+
+const joint = (x: number, y = 0, height = 0) =>
+    graph.createNewEmptyJoint({ x, y }, EAST, height);
+function connect(a: number, b: number, gauge = GAUGE): number {
+    const p = graph.getJoint(a)!.position;
+    const q = graph.getJoint(b)!.position;
+    const middle = (p.x + q.x) / 2;
+    const controls =
+        p.y === q.y
+            ? [{ x: middle, y: p.y }]
+            : [
+                  { x: middle, y: p.y },
+                  { x: middle, y: q.y },
+              ];
+    expect(graph.connectJoints(a, b, controls, gauge)).toBe(true);
+    return graph.getJoint(a)!.connections.get(b)!;
+}
+
+const camera = (x: number, y = 0, z = 20) => new Vector3(x, y, z);
+const radius = () => scene.materials.uniforms.uDetailRadius.value;
+
+/** Updates until there is nothing left to build. */
+function settle(at: Vector3, ts = scene): number {
+    let updates = 1;
+    while (ts.updateDetail(at)) {
+        updates++;
+        expect(updates).toBeLessThan(2000);
+    }
+    return updates;
+}
+
+type Batches = { rails: SegmentBatch; sleepers: SegmentBatch };
+const batches = (ts = scene) =>
+    (ts as unknown as { _detail: Batches | null })._detail;
+
+/** The box of every piece of detail, sorted, as text to compare. */
+function pieces(batch: SegmentBatch): string[] {
+    const live = (batch as unknown as { live: Map<number, unknown> }).live;
+    const found = [...live.keys()]
+        .map(id => {
+            const box = batch.mesh.getBoundingBoxAt(id, new Box3())!;
+            const range = batch.mesh.getGeometryRangeAt(id)!;
+            return [...box.min.toArray(), ...box.max.toArray()]
+                .map(v => (v + 0).toFixed(3))
+                .concat(String(range.indexCount))
+                .join(' ');
+        })
+        .sort();
+    // Nothing is drawn twice.
+    expect(new Set(found).size).toBe(found.length);
+    return found;
+}
+const drawn = (ts = scene) => ({
+    rails: pieces(batches(ts)!.rails),
+    sleepers: pieces(batches(ts)!.sleepers),
+});
+/** The detail's extent along x. */
+function reach(batch: SegmentBatch): [number, number] {
+    const xs = pieces(batch).map(p => p.split(' ').map(Number));
+    return [Math.min(...xs.map(b => b[0]!)), Math.max(...xs.map(b => b[3]!))];
+}
+
+/** What a new scene of the same graph draws from the same place. */
+function fresh(at: Vector3): ReturnType<typeof drawn> {
+    const ts = new TrackScene(graph);
+    settle(at, ts);
+    const all = drawn(ts);
+    ts.dispose();
+    return all;
+}
+
+/** A straight line with a right-hand turnout at (0, 0), and its joints. */
+function junction() {
+    const before = joint(-60);
+    const toe = joint(0);
+    const through = joint(60);
+    const branch = joint(60, 8);
+    return {
+        toe,
+        through,
+        branch,
+        approach: connect(before, toe),
+        main: connect(toe, through),
+        diverging: connect(toe, branch),
+    };
+}
+
+describe('TrackScene.updateDetail', () => {
+    it('adds nothing to the scene until it is called', () => {
+        connect(joint(0), joint(60));
+        expect(scene.scene.children).toHaveLength(7);
+        expect(radius()).toBe(0);
+        settle(camera(30));
+        expect(scene.scene.children.map(c => c.name).slice(7)).toEqual([
+            'batch:detailSleepers',
+            'batch:detailRails',
+        ]);
+        expect(radius()).toBe(150);
+    });
+
+    it('draws both rails and every sleeper of a plain segment', () => {
+        connect(joint(0), joint(60));
+        settle(camera(30));
+        const { rails, sleepers } = batches()!;
+        expect(reach(rails)).toEqual([0, 60]);
+        // 100 sleepers, evenly spread: 0.3 m in from each end.
+        const [from, to] = reach(sleepers);
+        expect(from).toBeCloseTo(0.3 - 0.12, 3);
+        expect(to).toBeCloseTo(59.7 + 0.12, 3);
+        expect(sleepers.stats.liveVertices).toBe(100 * 20);
+    });
+
+    it('builds only what is near the camera of a very long segment', () => {
+        connect(joint(0), joint(5000));
+        settle(camera(2500));
+        const [from, to] = reach(batches()!.rails);
+        expect(from).toBeGreaterThan(2500 - 230);
+        expect(from).toBeLessThan(2500 - 150);
+        expect(to).toBeGreaterThan(2500 + 150);
+        expect(to).toBeLessThan(2500 + 230);
+    });
+
+    it('never shows detail where it is not built yet', () => {
+        for (let i = 0; i < 12; i++) {
+            connect(joint(0, i * 5), joint(400, i * 5));
+        }
+        const at = camera(200, -30);
+        // Make every update stop after one piece of work.
+        let clock = 0;
+        const now = spyOn(performance, 'now').mockImplementation(
+            () => (clock += 1000)
+        );
+        const shown = new Set<number>();
+        let updates = 0;
+        while (scene.updateDetail(at)) {
+            expect(++updates).toBeLessThan(2000);
+            expect(radius()).toBeLessThanOrEqual(150);
+            shown.add(Math.round(radius()));
+            const boxes = drawn().rails.map(p => p.split(' ').map(Number));
+            for (let i = 0; i < 12; i++) {
+                for (let x = 1; x < 400; x += 7) {
+                    const p = new Vector3(x, -i * 5, 0);
+                    if (p.distanceTo(at) >= radius()) continue;
+                    expect(
+                        boxes.some(
+                            b =>
+                                b[0]! <= x &&
+                                b[3]! >= x &&
+                                b[1]! <= p.y &&
+                                b[4]! >= p.y
+                        )
+                    ).toBe(true);
+                }
+            }
+        }
+        now.mockRestore();
+        // It widens as it goes.
+        expect(shown.size).toBeGreaterThan(5);
+        expect(updates).toBeGreaterThan(50);
+        expect(radius()).toBe(150);
+        expect(drawn()).toEqual(fresh(at));
+    });
+
+    it('drops detail the camera has left behind', () => {
+        connect(joint(0), joint(5000));
+        settle(camera(200));
+        settle(camera(4800));
+        expect(reach(batches()!.rails)[0]).toBeGreaterThan(4500);
+        settle(camera(20000));
+        expect(batches()!.rails.stats.liveInstances).toBe(0);
+        expect(batches()!.sleepers.stats.liveInstances).toBe(0);
+    });
+
+    it('keeps detail while the camera moves about a little', () => {
+        connect(joint(0), joint(5000));
+        settle(camera(2500));
+        const add = spyOn(batches()!.rails, 'add');
+        settle(camera(2505));
+        settle(camera(2500));
+        settle(camera(2495));
+        expect(add).not.toHaveBeenCalled();
+    });
+
+    it('draws a turnout in place of the plain ends of its branches', () => {
+        const { main, diverging } = junction();
+        settle(camera(20));
+        const turnout = drawn();
+        // The approach's two stretches, the turnout, and the rest of each
+        // branch: 60 m in two stretches, and a little over 60 m in three.
+        expect(turnout.rails).toHaveLength(2 + 1 + 2 + 3);
+        expect(turnout.sleepers).toHaveLength(2 + 1 + 2 + 3);
+        // No rail is drawn twice: one main and one diverging pair remain.
+        const starts = turnout.rails
+            .map(p => Number(p.split(' ')[0]))
+            .filter(x => x > 1)
+            .sort((a, b) => a - b);
+        expect(starts[0]!).toBeGreaterThan(12);
+        expect([main, diverging].every(n => n >= 0)).toBe(true);
+    });
+
+    it('draws a turnout once where both branches come into range before it', () => {
+        junction();
+        // Past the turnout, so each branch is nearer than it is, and with
+        // the clock stopped, so one update does everything.
+        const now = spyOn(performance, 'now').mockImplementation(() => 0);
+        expect(settle(camera(50))).toBe(1);
+        now.mockRestore();
+        expect(drawn().rails).toHaveLength(2 + 1 + 2 + 3);
+    });
+
+    it('counts a turnout’s long sleepers as not built yet', () => {
+        // A flat branch: the sleepers run on well past the rails.
+        const toe = joint(0);
+        connect(toe, joint(400));
+        connect(toe, joint(400, 60));
+        const plan = readTurnout(graph, toe, 'tangent')!;
+        const ends = plan.sleepers.map(s => new Vector3(s.to.x, s.to.y, s.z));
+        const last = Math.max(...ends.map(p => p.x));
+        const rails = Math.max(
+            ...plan.rails.flatMap(r => r.rows.map(row => row.x))
+        );
+        expect(last).toBeGreaterThan(rails + 3.5);
+        // Make every update stop after one piece of work.
+        let clock = 0;
+        const now = spyOn(performance, 'now').mockImplementation(
+            () => (clock += 1000)
+        );
+        const at = camera(last + 60, 0, 1);
+        const nearest = Math.min(...ends.map(p => p.distanceTo(at)));
+        let unbuilt = 0;
+        let more = true;
+        while (more) {
+            more = scene.updateDetail(at);
+            const built = drawn().sleepers.some(
+                p => Number(p.split(' ')[0]) < 1
+            );
+            if (built) continue;
+            expect(radius()).toBeLessThanOrEqual(nearest);
+            unbuilt++;
+        }
+        now.mockRestore();
+        expect(unbuilt).toBeGreaterThan(2);
+        expect(radius()).toBe(150);
+    });
+
+    it('draws plain rails to the joint where the turnout cannot be built', () => {
+        const toe = joint(0);
+        connect(toe, joint(60));
+        connect(toe, joint(60, 8), 1.435);
+        settle(camera(20));
+        const starts = drawn().rails.map(p => Number(p.split(' ')[0]));
+        expect(starts.filter(x => Math.abs(x) < 0.01)).toHaveLength(2);
+        expect(radius()).toBe(150);
+    });
+
+    it('stands slab blocks under the rails instead of sleepers', () => {
+        const n = connect(joint(0), joint(60));
+        graph.setSegmentStyle(n, { trackStyle: 'slab' });
+        settle(camera(30));
+        expect(batches()!.sleepers.stats.liveVertices).toBe(200 * 20);
+    });
+
+    it('goes with clearDetail, and comes back', () => {
+        junction();
+        settle(camera(20));
+        const before = drawn();
+        scene.clearDetail();
+        expect(scene.scene.children).toHaveLength(7);
+        expect(radius()).toBe(0);
+        settle(camera(20));
+        expect(drawn()).toEqual(before);
+        expect(radius()).toBe(150);
+    });
+});
+
+describe('detail after an edit', () => {
+    const at = camera(20);
+
+    it('follows a segment added, making a turnout', () => {
+        const toe = joint(0);
+        connect(joint(-60), toe);
+        connect(toe, joint(60));
+        settle(at);
+        const plain = drawn();
+        connect(toe, joint(60, 8));
+        settle(at);
+        expect(drawn()).not.toEqual(plain);
+        expect(drawn()).toEqual(fresh(at));
+    });
+
+    it('follows a segment removed, unmaking a turnout', () => {
+        const { diverging } = junction();
+        settle(at);
+        graph.removeTrackSegment(diverging);
+        settle(at);
+        expect(drawn()).toEqual(fresh(at));
+        expect(drawn().rails).toHaveLength(4);
+    });
+
+    it('follows a split, a new style and a new height', () => {
+        const { main, approach, through } = junction();
+        settle(at);
+        graph.setSegmentStyle(approach, { trackStyle: 'slab' });
+        settle(at);
+        expect(drawn()).toEqual(fresh(at));
+        graph.setJointElevation(through, 1);
+        settle(at);
+        expect(drawn()).toEqual(fresh(at));
+        graph.setJointElevation(through, 0);
+        graph.insertJointIntoTrackSegmentUsingTrackNumber(main, 0.8);
+        settle(at);
+        expect(drawn()).toEqual(fresh(at));
+    });
+
+    it("follows an edit at a branch's far end that halves its room", () => {
+        // The branch at the toe runs to another joint; a second track there
+        // makes that joint a turnout, and the branch a crossover.
+        const { branch } = junction();
+        const back = joint(-10, 8);
+        settle(at);
+        connect(back, branch);
+        settle(at);
+        expect(drawn()).toEqual(fresh(at));
+    });
+
+    it('leaves track that does not share a joint with the edit alone', () => {
+        junction();
+        const other = connect(joint(-60, 30), joint(60, 30));
+        settle(at);
+        const removed = spyOn(batches()!.rails, 'remove');
+        graph.setSegmentStyle(other, { trackStyle: 'slab' });
+        settle(at);
+        expect(removed).toHaveBeenCalledTimes(4);
+        expect(drawn()).toEqual(fresh(at));
+    });
+
+    it('empties with the layout', () => {
+        const { approach, main, diverging } = junction();
+        settle(at);
+        // The graph keeps the approach while two branches need it.
+        for (const n of [diverging, main, approach]) {
+            graph.removeTrackSegment(n);
+        }
+        settle(at);
+        expect(drawn()).toEqual({ rails: [], sleepers: [] });
+    });
+});

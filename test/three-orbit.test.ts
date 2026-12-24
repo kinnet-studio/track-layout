@@ -170,7 +170,7 @@ describe('the ground', () => {
         material.dispose();
     });
 
-    it('fits the plane to the rect at 0 m', () => {
+    it('fits the plane to the rect, just under 0 m', () => {
         const ground = createGround();
         fitGround(
             ground,
@@ -181,8 +181,8 @@ describe('the ground', () => {
         );
         ground.updateMatrixWorld();
         const box = new Box3().setFromObject(ground);
-        expect(box.min.toArray()).toEqual([-200, -250, 0]);
-        expect(box.max.toArray()).toEqual([300, 200, 0]);
+        expect(box.min.toArray()).toEqual([-200, -250, -0.02]);
+        expect(box.max.toArray()).toEqual([300, 200, -0.02]);
         ground.geometry.dispose();
         ground.material.dispose();
     });

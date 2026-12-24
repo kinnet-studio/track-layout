@@ -402,7 +402,8 @@ needs the optional peer `three`, `>=0.186.1 <0.188`, and imports nothing from Pi
 - **`TrackScene`.** `new TrackScene(graph)` builds a three.js `Scene` that
   draws the laid track from one batched mesh per part (ballast, slab,
   sleepers, bed, rails and catenary), however many segments there are, so
-  three.js handles seven objects a frame whatever the layout's size. It keeps
+  three.js handles seven objects a frame whatever the layout's size, and two
+  more while a `TrackView3D` orbits. It keeps
   them in step with the graph's add, remove, style and height events,
   replacing only the segments that changed.
     - `bounds()` gives the layout's extent in scene coordinates.
@@ -423,7 +424,22 @@ needs the optional peer `three`, `>=0.186.1 <0.188`, and imports nothing from Pi
       `leaveOrbit()` comes back to the newest `setTopDown` view. Left drag or one finger rotates, right drag, Shift+drag or two
       fingers pan, and the wheel or a pinch zooms. The camera stays at most
       85° from straight down. A see-through ground plane with a 100 m grid
-      lies at 0 m around the layout while orbiting.
+      lies 2 cm under 0 m around the layout while orbiting.
+    - **Detail in orbit.** Within 150 m of the orbit camera the track is drawn
+      in detail: rails with a head, web and foot, sleepers that stand up from
+      the ballast, and turnouts with tapered blades, a frog, wing rails,
+      guard rails and long sleepers. It is built over a few frames as the
+      camera moves, and freed as the camera leaves it and on `leaveOrbit()`;
+      with `autoRender: false`, keep calling `renderIfNeeded()`. Ballast shows
+      its stones up close.
+    - **Turnouts.** A joint side with two or more tracks is drawn as a
+      turnout, worked out from their curves: left, right, wye, curved or
+      three-way. The blades lie for the straightest branch, and for the
+      lowest segment number of equal ones. Where a turnout doesn't fit (a
+      branch too short for its frog, branches at different heights or gauges,
+      or ones that cross each other or never part by a gauge), the branches'
+      plain rails overlap.
+      So do the rails of tracks that cross on the level.
     - **Rendering.** By default a change renders on the next animation
       frame. With `autoRender: false` nothing renders until you call
       `renderIfNeeded()`, for example from another renderer's ticker so

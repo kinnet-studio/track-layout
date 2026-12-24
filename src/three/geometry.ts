@@ -74,7 +74,7 @@ export type SegmentSample = {
     normal: Point;
 };
 
-function unitTangent(curve: BCurve, t: number): Point {
+export function unitTangent(curve: BCurve, t: number): Point {
     let d = curve.derivative(t);
     if (Math.hypot(d.x, d.y) < 1e-9) {
         // A cubic may have a stationary end; look a little inside.
