@@ -8,6 +8,17 @@ import {
     SLEEPER_PITCH,
     sleeperLength,
 } from './dims.js';
+import {
+    type Hand,
+    LEFT,
+    RIGHT,
+    STEP,
+    bend,
+    falls,
+    flare,
+    row,
+    stations,
+} from './rail-shape.js';
 import { type PathPoint, SegmentPath } from './segment-path.js';
 import type { RailCaps, RailRow } from './track-mesh.js';
 
@@ -77,8 +88,6 @@ export type TurnoutPlan = {
     claims: Map<number, { rails: number; sleepers: number }>;
 };
 
-/** The spacing of the points the running faces are worked out from (m). */
-const STEP = 0.2;
 /** The most a branch is followed (m); a 1 in 40 turnout fits. */
 const MAX_REACH = 160;
 /** The least space between neighbouring sleepers' ends (m). */
@@ -94,8 +103,6 @@ const LAP = 0.001;
 const MIN_BETWEEN_FROGS = 0.5;
 /** The least space around a guard rail (m). */
 const GUARD_ROOM = 0.05;
-/** Rows are at most this far apart where a rail's shape changes (m). */
-const ROW_STEP = 0.4;
 /**
  * How far a face is carried on straight before the joint (m), for a branch
  * that leaves at a slight angle to its neighbours.
@@ -103,10 +110,6 @@ const ROW_STEP = 0.4;
 const BEFORE_JOINT = 0.25;
 /** How far a branch may stray across its neighbour near the joint (m). */
 const MAX_STRAY = 0.005;
-
-const LEFT = 1;
-const RIGHT = -1;
-type Hand = typeof LEFT | typeof RIGHT;
 
 /** One rail's running face along a branch, at `STEP` spacing. */
 class Face {
@@ -169,63 +172,6 @@ class Face {
     }
 }
 
-/** The first station in `from`…`to` where `value` falls to `level`. */
-function falls(
-    value: (s: number) => number | null,
-    level: number,
-    from: number,
-    to: number
-): number | null {
-    let low = from;
-    for (let s = from; ; s = Math.min(to, s + STEP)) {
-        const v = value(s);
-        if (v === null) return null;
-        if (v <= level) {
-            let high = s;
-            for (let k = 0; k < 24 && high - low > 1e-6; k++) {
-                const middle = (low + high) / 2;
-                const m = value(middle);
-                if (m !== null && m <= level) high = middle;
-                else low = middle;
-            }
-            return high;
-        }
-        if (s >= to) return null;
-        low = s;
-    }
-}
-
-/** Stations from `from` to `to`, evenly spread and at most `ROW_STEP` apart. */
-function stations(from: number, to: number, step = ROW_STEP): number[] {
-    const count = Math.max(1, Math.ceil((to - from) / step));
-    return Array.from(
-        { length: count + 1 },
-        (_, i) => from + ((to - from) * i) / count
-    );
-}
-
-/** A section with its running face `shift` metres left of `p`. */
-function row(
-    p: PathPoint,
-    field: Hand,
-    shift = 0,
-    width: number = RAIL.head,
-    drop = 0
-): RailRow {
-    return {
-        x: p.x - p.hy * shift,
-        y: p.y + p.hx * shift,
-        z: p.z,
-        fx: -p.hy * field,
-        fy: p.hx * field,
-        width,
-        drop,
-    };
-}
-
-/** A tip-loaded blade's bend: 1 at the tip, easing to 0 at the heel. */
-const bend = (u: number) => (2 - 3 * u + u ** 3) / 2;
-
 /** One frog, as seen along one of its two rails. */
 type Crossing = {
     throat: number;
@@ -241,12 +187,6 @@ type Frog = {
     right: Crossing;
     left: Crossing;
 };
-
-/** The distance a wing or guard rail's end flares out at `s`. */
-function flare(s: number, end: number, spread = FROG.flareSpread): number {
-    const u = 1 - Math.abs(end - s) / FROG.flare;
-    return u > 0 ? u * spread : 0;
-}
 
 /**
  * Work out a turnout from its branches, or null where one can't be built:
