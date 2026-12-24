@@ -177,20 +177,31 @@ function heightsAlong(
     return { heightAt, bends: profile.bends.map(s => parameterAt(table, s)) };
 }
 
-/**
- * Sample a curve so every chord stays within `MAX_CHORD_ERROR` of it, and
- * within `MAX_RISE_ERROR` of its height, with steps sized from the curve itself
- * (a straight needs only its ends). The list includes t = 0 and t = 1 exactly.
- */
+/** A segment as it is drawn: `sampleCurve` with the heights it runs at. */
 export function sampleSegment(
     curve: BCurve,
     heights: SegmentHeights
 ): SegmentSample[] {
-    const ts: number[] = [0];
     const { heightAt, bends } = heightsAlong(curve, heights);
+    return sampleCurve(curve, heightAt, bends, MAX_RISE_ERROR);
+}
+
+/**
+ * Sample a curve so every chord stays within `MAX_CHORD_ERROR` of it, and
+ * within `maxRiseError` of its height, with steps sized from the curve itself
+ * (a straight needs only its ends). The list includes t = 0 and t = 1 exactly,
+ * and the `bends`, the t where its height bends, in order.
+ */
+export function sampleCurve(
+    curve: BCurve,
+    heightAt: (t: number) => number,
+    bends: readonly number[] = [],
+    maxRiseError = MAX_CHORD_ERROR
+): SegmentSample[] {
+    const ts: number[] = [0];
     // The error is measured in 3D, with the heights exaggerated for their
     // smaller limit.
-    const steep = MAX_CHORD_ERROR / MAX_RISE_ERROR;
+    const steep = MAX_CHORD_ERROR / maxRiseError;
     const at = (t: number): Point3 => {
         const p = curve.get(t);
         return { x: p.x, y: p.y, z: steep * heightAt(t) };

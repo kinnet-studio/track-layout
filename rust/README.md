@@ -17,7 +17,7 @@ download, and [Track graph and drawing tool](#track-graph-and-drawing-tool).
 - `godot`: thin GDExtension adapter, registered as `TrackLayoutRust`,
   `TrackGraphRust` and `TrackLayingRust`.
 - `tests`: reference fixtures generated from the existing `BCurve` and
-  `sampleSegment` implementations, plus an independent dense polyline reference,
+  `sampleCurve` implementations, plus an independent dense polyline reference,
   and recordings of TypeScript sessions that the Rust tests replay.
 - `godot-demo`: headless native verification project (no interactive editor yet).
 
@@ -38,7 +38,10 @@ throws on invalid input; the Godot API logs an error and returns an empty array.
 The first two operations reproduce the current geometry conventions, including
 24-point Gauss-Legendre integration for query length, the seven interior chord
 checks, 0.02 m chord-error threshold, depth cap of 14, linear elevation in t and
-stationary tangent fallback of the existing renderer. The threshold is an
+stationary tangent fallback of the existing renderer. `sample_segment` knows
+one segment and not what it joins, so its height goes straight from end to end;
+`TrackScene` in TypeScript bends it near the joints where the gradient changes,
+and goes by distance. The threshold is an
 adaptive sampling heuristic, not a proof of maximum error at all positions.
 The Rust query does not reproduce the TS six-decimal length cache; curvature on
 a nonstationary straight line is explicitly zero, and stationary curvature

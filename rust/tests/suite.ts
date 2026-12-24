@@ -1,6 +1,7 @@
 import { BCurve } from '@ue-too/curve';
 
-import { sampleSegment } from '../../src/three/geometry.js';
+import { sampleCurve } from '../../src/three/geometry.js';
+import { getElevationAtT } from '../../src/tracks/utils.js';
 
 type Case = {
     name: string;
@@ -121,15 +122,12 @@ const query = (c: Case, curve: BCurve, params: number[]) =>
                 : curve.curvature(t);
         return [p.x, p.y, d.x, d.y, k, curve.lengthAtT(t)];
     });
+// The core knows one segment and not its joints, so its height goes straight
+// from end to end by t, as `getElevationAtT` has it. Only `TrackScene` bends.
 const segment = (curve: BCurve, c: Case) =>
-    sampleSegment(curve, c.from, c.to).flatMap(p => [
-        p.x,
-        p.y,
-        p.z,
-        p.t,
-        p.normal.x,
-        p.normal.y,
-    ]);
+    sampleCurve(curve, t =>
+        getElevationAtT(t, { elevation: { from: c.from, to: c.to } })
+    ).flatMap(p => [p.x, p.y, p.z, p.t, p.normal.x, p.normal.y]);
 
 // Independent reference for new uniform sampler, using a dense chord table
 // rather than Rust's composite Gauss-Legendre quadrature and root finding.
