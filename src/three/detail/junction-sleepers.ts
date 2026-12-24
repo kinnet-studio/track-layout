@@ -18,18 +18,21 @@ const ALONGSIDE = Math.cos((30 * Math.PI) / 180);
 
 type Point = { x: number; y: number };
 
-export function laySleepers(tracks: readonly Track[]): {
-    sleepers: PlannedSleeper[];
-    claims: Map<number, Span[]>;
-} {
+export function* laySleepers(
+    tracks: readonly Track[]
+): Generator<
+    void,
+    { sleepers: PlannedSleeper[]; claims: Map<number, Span[]> }
+> {
     const sleepers: PlannedSleeper[] = [];
     const claims = new Map<number, Span[]>();
     for (const group of alongside(tracks)) {
         const before = sleepers.slice();
-        const laid = layAlong(group, claims).filter(sleeper =>
-            before.every(other => !crowds(sleeper, other))
-        );
-        sleepers.push(...laid);
+        for (const [i, sleeper] of (yield* layAlong(group, claims)).entries()) {
+            if (i % 20 === 0) yield;
+            if (before.every(other => !crowds(sleeper, other)))
+                sleepers.push(sleeper);
+        }
     }
     return { sleepers, claims };
 }
@@ -52,10 +55,10 @@ function alongside(tracks: readonly Track[]): Track[][] {
 const middle = (track: Track) =>
     track.at((track.span.from + track.span.to) / 2);
 
-function layAlong(
+function* layAlong(
     tracks: readonly Track[],
     claims: Map<number, Span[]>
-): PlannedSleeper[] {
+): Generator<void, PlannedSleeper[]> {
     const length = sleeperLength(tracks[0]!.half * 2);
     // Stations are counted along the tracks' mean direction.
     const start = middle(tracks[0]!);
@@ -72,7 +75,8 @@ function layAlong(
     const along = (p: Point) => (p.x - start.x) * hx + (p.y - start.y) * hy;
     const rows = new Map<number, { p: PathPoint; left: number }[]>();
     for (const track of tracks) {
-        const { segment, chain, span } = track;
+        yield;
+        const { chain, span } = track;
         const [first, last] = [track.at(span.from), track.at(span.to)];
         const way = along(last) < along(first) ? -1 : 1;
         const [a, b] = [first, last]
@@ -94,11 +98,13 @@ function layAlong(
             rows.set(k, [...(rows.get(k) ?? []), { p, left }]);
         }
         if (hits.length === 0) continue;
+        // All the way to a joint, or plain track might fit one more in.
         const half = SLEEPER_PITCH / 2;
-        cover(claims, segment, {
-            from: Math.max(0, Math.min(...hits) - half),
-            to: Math.min(chain.length, Math.max(...hits) + half),
-        });
+        const parts = chain.under(
+            track.ends(-1) ? span.from : Math.min(...hits) - half,
+            track.ends(1) ? span.to : Math.max(...hits) + half
+        );
+        for (const [n, part] of parts) cover(claims, n, part);
 
         /** Where the track is `u` along, looking on from `s`. */
         function station(u: number, s: number): number {

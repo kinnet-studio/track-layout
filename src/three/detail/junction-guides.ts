@@ -47,6 +47,8 @@ const TOUCH = 0.002;
 const CHECK = 1.9;
 /** A check rail shorter than this either way isn't worth it (m). */
 const LEAST_CHECK = 0.5;
+/** How far a flangeway part stops short of a square cut (m). */
+const SHORT = 0.3;
 /** Faces cross within this of a station either side of it (m). */
 const BY = 0.5;
 
@@ -154,7 +156,7 @@ function extent(
     fits: Fits,
     joined?: Edge
 ): number | null {
-    const { from: first, to: last } = edge.track.chain.reach(WING_MAX);
+    const { from: first, to: last } = edge.track.reach(WING_MAX);
     const end = Math.min(last, Math.max(first, to));
     const count = Math.max(1, Math.ceil(Math.abs(end - from) / 0.1));
     let good: number | null = null;
@@ -344,6 +346,8 @@ function clear(
     shift: number,
     joined?: Edge
 ): boolean {
+    if (edge.cuts.some(c => s > c.from - SHORT && s < c.to + SHORT))
+        return false;
     const p = edge.at(s);
     const here = {
         ...p,

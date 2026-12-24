@@ -1,7 +1,8 @@
 import type { TrackGraph } from '../../tracks/track.js';
-import { type Chain, type Span, branchesFrom, sideOf } from './chain.js';
+import { type Span, branchesFrom, sideOf, straightOn } from './chain.js';
 import { BLADE, FLANGEWAY, FROG, RAIL } from './dims.js';
 import { layGuides } from './junction-guides.js';
+import { tracksOf } from './junction-runs.js';
 import { laySleepers } from './junction-sleepers.js';
 import {
     type Abreast,
@@ -22,7 +23,6 @@ import {
     type PlannedPlate,
     type PlannedRail,
     type PlannedSleeper,
-    straightest,
 } from './turnout.js';
 
 /*
@@ -54,6 +54,8 @@ export type JunctionPlan = {
 const DIVERGED = 0.25;
 /** A shorter bit of rail, cut at both ends, is left out (m). */
 const LEAST_RAIL = 0.3;
+/** How far from a steep crossing its square cuts may be (m). */
+const CUT_REACH = 2;
 /** Rails nearer than this to each other share their space (m). */
 const MEETS = 0.15;
 /** A longer break in a rail isn't a frog's (m). */
@@ -86,13 +88,7 @@ export function* planningJunction(
     graph: TrackGraph
 ): Generator<void, JunctionPlan | null> {
     if (!junction.fits) return null;
-    const curves = graph.trackCurveManager;
-    const tracks: Track[] = [];
-    for (const [n, spans] of junction.windows) {
-        const { gauge } = curves.getTrackSegmentWithJoints(n)!;
-        for (const span of spans)
-            tracks.push(new Track(n, junctions.chain(n), span, gauge / 2));
-    }
+    const tracks = tracksOf(junction, junctions, graph);
     const edges = tracks.flatMap(t => [t.left, t.right]);
     for (const edge of edges) {
         edge.others.push(
@@ -117,7 +113,7 @@ export function* planningJunction(
         yield;
     }
     rails.push(...guides.rails);
-    const { sleepers, claims: under } = laySleepers(tracks);
+    const { sleepers, claims: under } = yield* laySleepers(tracks);
     const claims: JunctionPlan['claims'] = new Map(
         [...junction.windows].map(([n, spans]) => [
             n,
@@ -150,36 +146,56 @@ function isLevel(edge: Edge): boolean {
  */
 function cutSquare(junction: Junction, tracks: readonly Track[]): boolean {
     for (const { a, b, sa, sb } of junction.crossings) {
-        const on = (n: number, s: number) =>
-            tracks.find(
-                t => t.segment === n && within(s, t.span.from, t.span.to)
-            )!;
-        const [first, second] = [on(a, sa), on(b, sb)];
-        const p = first.at(sa);
-        const q = second.at(sb);
-        if (Math.abs(p.hx * q.hx + p.hy * q.hy) >= SQUARE) continue;
-        for (const [track, s, other, so] of [
-            [first, sa, second, sb],
-            [second, sb, first, sa],
-        ] as const) {
-            for (const edge of [track.left, track.right]) {
-                edge.steep.add(other);
-                for (const face of [other.left, other.right]) {
-                    const cut = squareCut(edge, s, face, so);
-                    if (cut === null) return false;
-                    edge.cuts.push(cut);
-                }
+        /** The tracks there, and those that carry on from just before. */
+        const near = (n: number, s: number) =>
+            tracks.flatMap(track => {
+                const { from, to } = track.reach(CUT_REACH);
+                return track.chain
+                    .find(n, s)
+                    .filter(at => within(at, from, to))
+                    .map(at => ({ track, at }));
+            });
+        const others = near(b, sb);
+        for (const one of near(a, sa)) {
+            for (const two of others) {
+                if (one.track === two.track) continue;
+                const p = one.track.at(one.at);
+                const q = two.track.at(two.at);
+                if (Math.abs(p.hx * q.hx + p.hy * q.hy) >= SQUARE) continue;
+                if (!cutAcross(one, two) || !cutAcross(two, one)) return false;
             }
         }
     }
     return true;
 }
 
+type Place = { track: Track; at: number };
+
+/** Cut the first track's rails for the second's wheels; false as above. */
+function cutAcross({ track, at }: Place, other: Place): boolean {
+    const { from, to } = track.span;
+    for (const edge of [track.left, track.right]) {
+        edge.steep.add(other.track);
+        for (const face of [other.track.left, other.track.right]) {
+            const { cut, rise } = squareCut(edge, at, face, other.at);
+            if (cut.to < from || cut.from > to) continue;
+            if (Math.abs(rise) > LEVEL) return false;
+            edge.cuts.push(cut);
+        }
+    }
+    return true;
+}
+
 /**
- * The part of `edge`, near `s`, in the way of wheels on `face`, near `so`.
- * Null where they are at different heights.
+ * The part of `edge`, near `s`, in the way of wheels on `face`, near `so`, and
+ * how far `face` is above it there.
  */
-function squareCut(edge: Edge, s: number, face: Edge, so: number): Span | null {
+function squareCut(
+    edge: Edge,
+    s: number,
+    face: Edge,
+    so: number
+): { cut: Span; rise: number } {
     let p = edge.at(s);
     let q = face.at(so);
     for (let k = 0; k < 6; k++) {
@@ -189,7 +205,6 @@ function squareCut(edge: Edge, s: number, face: Edge, so: number): Span | null {
         p = edge.at(p.s + (dx * q.hy - dy * q.hx) / cross);
         q = face.at(q.s + (dx * p.hy - dy * p.hx) / cross);
     }
-    if (Math.abs(p.z - q.z) > LEVEL) return null;
     // The flangeway runs from the face to its gauge side: along the rail and
     // across it, for both sides of the head.
     const along = -(q.fx * p.hx + q.fy * p.hy);
@@ -197,7 +212,10 @@ function squareCut(edge: Edge, s: number, face: Edge, so: number): Span | null {
     const ends = [0, RAIL.head].flatMap(side =>
         [0, FLANGEWAY].map(deep => (deep - side * across) / along)
     );
-    return { from: p.s + Math.min(...ends), to: p.s + Math.max(...ends) };
+    return {
+        cut: { from: p.s + Math.min(...ends), to: p.s + Math.max(...ends) },
+        rise: q.z - p.z,
+    };
 }
 
 /** Find where tracks leave a joint together, and the blades there. */
@@ -206,18 +224,17 @@ function* layBlades(
     paths: TrackPaths,
     graph: TrackGraph
 ): Generator<void> {
-    const at = new Map<number, { track: Track; s: number; way: 1 | -1 }[]>();
+    type End = { track: Track; segment: number; s: number; way: 1 | -1 };
+    const at = new Map<number, End[]>();
     for (const track of tracks) {
-        const data = graph.trackCurveManager.getTrackSegmentWithJoints(
-            track.segment
-        )!;
-        const { from, to } = track.span;
-        const ends: [number, number, 1 | -1][] = [];
-        if (from < 1e-6) ends.push([data.t0Joint, 0, 1]);
-        if (to > track.chain.length - 1e-6)
-            ends.push([data.t1Joint, track.chain.length, -1]);
-        for (const [joint, s, way] of ends)
-            at.set(joint, [...(at.get(joint) ?? []), { track, s, way }]);
+        for (const way of [1, -1] as const) {
+            const end = track.ends(-way as 1 | -1);
+            if (end === null) continue;
+            const { joint, segment } = end;
+            const s = way > 0 ? track.span.from : track.span.to;
+            const leaving = { track, segment, s, way };
+            at.set(joint, [...(at.get(joint) ?? []), leaving]);
+        }
     }
     const laid: { edge: Edge; blade: Blade; route: Track }[] = [];
     for (const [joint, ends] of at) {
@@ -233,14 +250,14 @@ function* layBlades(
         }
         for (const side of ['tangent', 'reverseTangent'] as JointSide[]) {
             const here = ends.filter(
-                e => sideOf(graph, joint, e.track.segment) === side
+                e => sideOf(graph, joint, e.segment) === side
             );
             if (here.length < 2) continue;
             const branches = branchesFrom(graph, paths, joint, side);
-            const { segment } = branches[straightest(branches)]!;
-            const route = here.find(e => e.track.segment === segment);
-            for (const { track, s, way } of here) {
-                if (track.segment !== segment) track.route = false;
+            const { segment } = straightOn(graph, paths, branches);
+            const route = here.find(e => e.segment === segment);
+            for (const { track, segment: own, s, way } of here) {
+                if (own !== segment) track.route = false;
                 for (const edge of [track.left, track.right]) {
                     const blade = bladeFrom(edge, s, way, here);
                     if (blade === null) continue;
@@ -445,16 +462,18 @@ function cutRails(edge: Edge, graph: TrackGraph): PlannedRail[] {
         }
         run.rows.push(edge.row(b, edge.width(b - inset)));
     }
-    const { t0Joint, t1Joint } =
-        graph.trackCurveManager.getTrackSegmentWithJoints(track.segment)!;
-    const open = (joint: number) =>
-        graph.getJoint(joint)?.connections.size === 1;
+    /** Whether the track's window ends with the track itself. */
+    const open = (way: 1 | -1) => {
+        const end = track.ends(way);
+        if (end === null) return false;
+        return graph.getJoint(end.joint)?.connections.size === 1;
+    };
     const starts = new Set(runs.map(r => r.rows[0]!.s));
     const ends = new Set(runs.map(r => r.rows[r.rows.length - 1]!.s));
     const cutAt = (s: number, others: Set<number>) => {
-        if (s < 1e-6) return open(t0Joint);
-        if (s > track.chain.length - 1e-6) return open(t1Joint);
-        return s > from + 1e-6 && s < to - 1e-6 && !others.has(s);
+        if (s < from + 1e-6) return open(-1);
+        if (s > to - 1e-6) return open(1);
+        return !others.has(s);
     };
     return runs.flatMap(({ rows, blade }): PlannedRail[] => {
         const first = rows[0]!.s;

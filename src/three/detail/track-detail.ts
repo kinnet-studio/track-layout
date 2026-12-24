@@ -59,7 +59,7 @@ type Assembly = {
     laid: Set<number>;
     claims: Map<number, Claim>;
     /** Null where it can't be built, and its tracks stay plain. */
-    piece: Piece | null;
+    pieces: Piece[] | null;
 };
 
 /** The nearest thing left to do: draw a piece, or cut up a segment first. */
@@ -145,9 +145,8 @@ export class TrackDetail {
                 laid.stretches.forEach(consider);
             }
         }
-        for (const { piece } of this._assemblies.values()) {
-            if (piece !== null) consider(piece);
-        }
+        for (const { pieces } of this._assemblies.values())
+            pieces?.forEach(consider);
 
         const nearestLast = () => work.sort((a, b) => b.distance - a.distance);
         nearestLast();
@@ -278,16 +277,16 @@ export class TrackDetail {
                 assembly = plan();
                 this._assemblies.set(key, assembly);
                 // One already known is in the update's work, or drawn.
-                if (assembly.piece !== null) pieces.push(assembly.piece);
+                pieces.push(...(assembly.pieces ?? []));
             }
             assembly.laid.add(n);
             parts.push(key);
             const claim = assembly.claims.get(n);
-            if (assembly.piece !== null && claim !== undefined) {
+            if (assembly.pieces !== null && claim !== undefined) {
                 claimed.rails.push(...claim.rails);
                 claimed.sleepers.push(...claim.sleepers);
             }
-            return assembly.piece !== null;
+            return assembly.pieces !== null;
         };
 
         const taken = new Set<string>();
@@ -357,7 +356,7 @@ export class TrackDetail {
             assembly.laid.delete(n);
             if (assembly.laid.size > 0) continue;
             this._assemblies.delete(key);
-            if (assembly.piece !== null) this._drop(assembly.piece);
+            assembly.pieces?.forEach(piece => this._drop(piece));
         }
     }
 
@@ -388,10 +387,10 @@ export class TrackDetail {
             depends: dependsOn(this._graph, [joint, ...ends]),
             laid: new Set(),
             claims,
-            piece:
+            pieces:
                 plan === null
                     ? null
-                    : assembled(plan, at.connections.size === ends.length),
+                    : [assembled(plan, at.connections.size === ends.length)],
         };
     }
 
@@ -410,7 +409,7 @@ export class TrackDetail {
             claims:
                 plan?.claims ??
                 new Map([...junction.windows.keys()].map(n => [n, none])),
-            piece: plan === null ? null : assembled(plan, false),
+            pieces: plan && inParts(plan).map(part => assembled(part, false)),
         };
     }
 
@@ -486,14 +485,53 @@ function boxAround(path: SegmentPath, from: number, to: number): Box3 {
     return box.expandByScalar(MARGIN);
 }
 
+type Parts = Pick<TurnoutPlan, 'rails' | 'plates' | 'sleepers'>;
+
+/** A plan in parts about `STRETCH` across, each quick to build. */
+function inParts({ rails, plates, sleepers }: Parts): Parts[] {
+    const box = new Box3();
+    for (const { from, to, z } of sleepers) {
+        box.expandByPoint(new Vector3(from.x, from.y, z));
+        box.expandByPoint(new Vector3(to.x, to.y, z));
+    }
+    const size = box.getSize(new Vector3());
+    const columns = Math.max(1, Math.round(size.x / STRETCH));
+    const rows = Math.max(1, Math.round(size.y / STRETCH));
+    const parts = new Map<string, Parts>();
+    const at = (x: number, y: number): Parts => {
+        // A rail may reach a little past the sleepers.
+        const cell = (u: number, count: number) =>
+            Math.min(count - 1, Math.max(0, Math.floor(u * count)));
+        const column = cell((x - box.min.x) / size.x, columns);
+        const row = cell((y - box.min.y) / size.y, rows);
+        const key = `${column} ${row}`;
+        let part = parts.get(key);
+        if (part === undefined) {
+            part = { rails: [], plates: [], sleepers: [] };
+            parts.set(key, part);
+        }
+        return part;
+    };
+    for (const rail of rails) {
+        const { x, y } = rail.rows[rail.rows.length >> 1]!;
+        at(x, y).rails.push(rail);
+    }
+    for (const plate of plates) {
+        const [x, y] = plate.left[0]!;
+        at(x, y).plates.push(plate);
+    }
+    for (const sleeper of sleepers) {
+        const { from, to } = sleeper;
+        at((from.x + to.x) / 2, (from.y + to.y) / 2).sleepers.push(sleeper);
+    }
+    return [...parts.values()];
+}
+
 /**
  * A plan's rails, frog floors and long sleepers. `deadEnd` for a turnout with
  * no track before its blades.
  */
-function assembled(
-    plan: Pick<TurnoutPlan, 'rails' | 'plates' | 'sleepers'>,
-    deadEnd: boolean
-): Piece {
+function assembled(plan: Parts, deadEnd: boolean): Piece {
     const box = new Box3();
     for (const { rows } of plan.rails) {
         for (const r of rows) box.expandByPoint(new Vector3(r.x, r.y, r.z));

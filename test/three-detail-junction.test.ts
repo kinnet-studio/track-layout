@@ -262,6 +262,30 @@ describe('Junctions', () => {
         expect(found.map(j => j.crossings.length).sort()).toEqual([1, 2]);
     });
 
+    it('is too large with more than 60 crossings in one', () => {
+        for (const [across, fits] of [
+            [7, true],
+            [8, false],
+        ] as const) {
+            graph = new TrackGraph();
+            const layer = new Layer(graph);
+            const at = (i: number) => 3 * i - 12;
+            for (let i = 0; i < 8; i++)
+                layer.segment([-30, at(i)], 0, [30, at(i)], 0);
+            for (let i = 0; i < across; i++) {
+                layer.segment(
+                    [at(i), -30],
+                    Math.PI / 2,
+                    [at(i), 30],
+                    Math.PI / 2
+                );
+            }
+            const [junction, ...others] = [...finder().at(segments()[0]!)];
+            expect(others).toEqual([]);
+            expect(junction!.fits).toBe(fits);
+        }
+    });
+
     it('is nothing at a turnout or a bridge on its own', () => {
         const layer = new Layer(graph);
         layer.segment([0, 0], 0, [40, 0], 0);
@@ -349,6 +373,28 @@ const CASES: Case[] = [
         lay: layer => ({ routes: layCurvedDiamond(layer, 0.2, 150) }),
         gap: gapAt(0.15),
     },
+    ...[43, 44.8, 45.2].map((degrees): Case => ({
+        name: `an R30 curve crossed at ${degrees}°`,
+        lay: layer => ({
+            routes: layCurvedDiamond(layer, (degrees * Math.PI) / 180, 30, 15),
+        }),
+        gap: 0.35,
+    })),
+    ...[18.5, 19.5, 20.5, 21.5, 22.5].map((x): Case => ({
+        name: `a turnout crossed squarely ${x} m on`,
+        lay: layer => ({
+            routes: [
+                layer.segment([0, 0], 0, [60, 0], 0),
+                layer.segment([x, -40], Math.PI / 2, [x, 40], Math.PI / 2),
+                layer.segment([-60, 0], 0, [0, 0], 0),
+            ],
+            slips: [layer.segment([0, 0], 0, [40, -4], -0.2)],
+        }),
+        blades: 2,
+        open: 1,
+        // The square cut may run into the frog's.
+        gap: gapAt(0.1) + 0.2,
+    })),
     ...[0.4, 0.5].map((angle): Case => ({
         name: `a double line crossed at ${((angle * 180) / Math.PI).toFixed(0)}°`,
         lay: layer => {
@@ -369,6 +415,8 @@ const CASES: Case[] = [
     slip(8, 112, [0], { guides: [4, 4, 1] }),
     slip(8, 112, [1]),
     slip(10, 200),
+    // Its blades would meet before their heels.
+    slip(20, 112, [0, 1], { blades: undefined }),
     slip(9, 190, [0, 1], { gauge: 1.435, guides: [4, 4, 2] }),
     slip(9, 190, [0], { gauge: 1.435 }),
     // No room for the slip's blades to open: its joints are outside the frogs.
@@ -520,6 +568,157 @@ describe('planJunction cuts the rails of', () => {
     });
 });
 
+describe('planJunction with a joint that only splits a track', () => {
+    /** Splits segment `n` at `u` of its curve, and returns the two parts. */
+    const split = (n: number, u: number) => {
+        const before = new Set(graph.trackCurveManager.livingEntities);
+        graph.insertJointIntoTrackSegmentUsingTrackNumber(n, u);
+        return graph.trackCurveManager.livingEntities.filter(
+            m => !before.has(m)
+        );
+    };
+    const summary = (plan: JunctionPlan) => ({
+        blades: ofKind(plan, 'blade').length,
+        open: ofKind(plan, 'blade').filter(r => r.open).length,
+        closures: ofKind(plan, 'closure').length,
+        guides: (['wing', 'guard', 'check'] as const).map(
+            kind => ofKind(plan, kind).length
+        ),
+        sleepers: plan.sleepers.length,
+    });
+
+    for (const [n, radius] of [
+        [8, 112],
+        [10, 200],
+    ] as const) {
+        it(`draws a double slip, 1 in ${n}, as if it weren't there`, () => {
+            const whole = summary(planned(slip(n, radius)).plan);
+            const far = 2 * radius * Math.tan(Math.atan(1 / (2 * n)));
+            for (const part of ['a', 'b', 'slip'] as const) {
+                for (const at of [0.3, 1, 2, 3, 4, 5, 0.6 * far]) {
+                    graph = new TrackGraph();
+                    const { plan, paths, routes } = planned({
+                        ...slip(n, radius),
+                        lay: layer => {
+                            const { a, b, slips } = laySlip(layer, n, radius);
+                            const tracks = [...a, ...b];
+                            const [cut, rest] =
+                                part === 'slip'
+                                    ? [slips[0]!, tracks]
+                                    : [
+                                          (part === 'a' ? a : b)[1]!,
+                                          tracks.filter(
+                                              m =>
+                                                  m !==
+                                                  (part === 'a' ? a : b)[1]
+                                          ),
+                                      ];
+                            const parts = split(cut, at / far);
+                            expect(parts).toHaveLength(2);
+                            return {
+                                routes:
+                                    part === 'slip'
+                                        ? rest
+                                        : [parts[0]!, ...parts, ...rest],
+                            };
+                        },
+                    });
+                    expect({ part, at, ...summary(plan) }).toEqual({
+                        part,
+                        at,
+                        ...whole,
+                    });
+                    for (const m of routes) {
+                        expect(blocked(plan, paths, m, 1.067)).toEqual([]);
+                    }
+                }
+            }
+        });
+    }
+
+    it('cuts a steep crossing on both sides of it', () => {
+        for (const angle of [Math.PI / 2, 1.05, 0.9]) {
+            for (const past of [0, 0.005, 0.1, 0.3, 0.5, 0.7, 1]) {
+                graph = new TrackGraph();
+                const { plan, paths, routes } = planned({
+                    ...diamond(angle),
+                    lay: layer => {
+                        const [a, b] = layDiamond(layer, angle);
+                        return {
+                            routes: [b, b, ...split(a, (40 + past) / 80)],
+                        };
+                    },
+                });
+                for (const m of routes) {
+                    expect({
+                        angle,
+                        past,
+                        blocked: blocked(plan, paths, m, 1.067),
+                    }).toEqual({ angle, past, blocked: [] });
+                }
+            }
+        }
+    });
+
+    it('cuts a steep crossing on both branches of a turnout beside it', () => {
+        for (const past of [0.05, 0.3, 0.7]) {
+            graph = new TrackGraph();
+            const { plan, paths, routes } = planned({
+                ...diamond(1),
+                lay: layer => ({
+                    routes: [
+                        layer.segment([0, -30], Math.PI / 2, [0, 30], 1.5708),
+                        layer.segment([-30, 0], 0, [past, 0], 0),
+                        layer.segment([past, 0], 0, [30, 0], 0),
+                        layer.segment([past, 0], 0, [30, -3], -0.2),
+                    ],
+                }),
+            });
+            const lie = (r: PlannedRail) => r.kind === 'blade';
+            expect(routes).toHaveLength(4);
+            for (const m of routes) {
+                expect({
+                    past,
+                    blocked: blocked(plan, paths, m, 1.067, lie),
+                }).toEqual({ past, blocked: [] });
+            }
+        }
+    });
+});
+
+describe('planJunction where tracks end just past a crossing', () => {
+    it('closes the rails and lays sleepers to the very end', () => {
+        const angle = 0.2;
+        const [x, y] = [Math.cos(angle), Math.sin(angle)];
+        const { plan, routes } = planned({
+            ...diamond(angle),
+            lay: layer => ({
+                routes: [
+                    layer.segment([-4, 0], 0, [40, 0], 0),
+                    layer.segment([-4 * x, -4 * y], angle, [40, 8.1], angle),
+                ],
+            }),
+        });
+        for (const n of routes) {
+            const { rails, sleepers } = plan.claims.get(n)!;
+            expect(rails[0]!.from).toBe(0);
+            expect(sleepers[0]!.from).toBe(0);
+        }
+        // Two rails of each track start there.
+        const starts = plan.rails.filter(({ rows: [r] }) =>
+            routes.some((_, i) => {
+                const [hx, hy] = i === 0 ? [1, 0] : [x, y];
+                return (
+                    Math.abs(r!.x * hx + r!.y * hy + 4) < 1e-3 &&
+                    Math.abs(r!.y * hx - r!.x * hy) < 0.6
+                );
+            })
+        );
+        expect(starts).toHaveLength(4);
+        for (const { caps } of starts) expect(caps.start).toBe(true);
+    });
+});
+
 describe('planJunction leaves plain', () => {
     const plan = (n: number) => {
         const paths = new TrackPaths(graph);
@@ -616,7 +815,7 @@ describe('planJunction guides the wheels through', () => {
             }
             // One missing would leave 0.96 m. Steep crossings have the other
             // track's sleepers in between.
-            expect(longest).toBeLessThan(steep(example) ? 3.1 : 0.7);
+            expect(longest).toBeLessThan(steep(example) ? 3.5 : 0.7);
         });
 
         it(`${name}, on sleepers that don't touch`, () => {
@@ -646,7 +845,7 @@ describe('planJunction guides the wheels through', () => {
     });
 });
 
-const steep = ({ name }: Case) => /at (3[5-9]|[4-9]\d)/.test(name);
+const steep = ({ name }: Case) => /at (3[5-9]|[4-9]\d)|squarely/.test(name);
 
 /** Whether a point is on a sleeper, seen from above. */
 function on({ from, to }: PlannedSleeper, { x, y }: { x: number; y: number }) {

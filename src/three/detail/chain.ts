@@ -1,13 +1,18 @@
 import type { TrackGraph } from '../../tracks/track.js';
 import type { PathPoint, SegmentPath } from './segment-path.js';
 import type { TrackPaths } from './track-paths.js';
-import { type JointSide, branchesAt, straightest } from './turnout.js';
+import {
+    type JointSide,
+    STRAIGHT_BY,
+    branchesAt,
+    straightest,
+} from './turnout.js';
 
 /** Part of a segment, by distance from its t = 0. */
 export type Span = { from: number; to: number };
 
 /** One segment of a chain, from `start` on along the chain. */
-type Link = {
+export type Link = {
     segment: number;
     path: SegmentPath;
     start: number;
@@ -92,6 +97,47 @@ export class Chain {
         return parts;
     }
 
+    /** Where segment `n`'s `s` is along the chain, for each time it comes by. */
+    find(n: number, s: number): number[] {
+        return this._links
+            .filter(({ segment }) => segment === n)
+            .map(({ path, start, reversed }) =>
+                reversed ? start + path.length - s : start + s
+            );
+    }
+
+    /** The joint at `s`, and the segment that ends there, going `way`. */
+    ends(s: number, way: 1 | -1): { joint: number; segment: number } | null {
+        const link = this._linkTo(s, way);
+        if (link === undefined) return null;
+        const { segment, reversed } = link;
+        const { t0Joint, t1Joint } =
+            this._graph.trackCurveManager.getTrackSegmentWithJoints(segment)!;
+        return { joint: way > 0 === reversed ? t0Joint : t1Joint, segment };
+    }
+
+    /**
+     * The segment that carries on from the joint at `s`, going `way`. Null if
+     * `s` isn't at a joint, or anything else meets the two there.
+     */
+    follows(s: number, way: 1 | -1): Link | null {
+        const end = this.ends(s, way);
+        if (end === null) return null;
+        if (this._graph.getJoint(end.joint)!.connections.size !== 2)
+            return null;
+        const { _links: links } = this;
+        const next = () => links[links.indexOf(this._linkTo(s, way)!) + way];
+        if (next() === undefined) this._extend(way > 0);
+        return next() ?? null;
+    }
+
+    private _linkTo(s: number, way: 1 | -1): Link | undefined {
+        return this._links.find(({ start, path }) => {
+            const end = way > 0 ? start + path.length : start;
+            return Math.abs(end - s) < 1e-6;
+        });
+    }
+
     private _extend(onward: boolean): void {
         const links = this._links;
         const last = links[onward ? links.length - 1 : 0]!;
@@ -116,7 +162,11 @@ export class Chain {
         const far = side === 'tangent' ? 'reverseTangent' : 'tangent';
         const branches = branchesFrom(this._graph, this._paths, joint, far);
         if (branches.length === 0) return null;
-        const { segment, reversed } = branches[straightest(branches)]!;
+        const { segment, reversed } = straightOn(
+            this._graph,
+            this._paths,
+            branches
+        );
         // A branch runs away from the joint, but the chain comes to its start.
         const backwards = reversed === onward;
         return {
@@ -135,6 +185,47 @@ export type Branch = {
     reversed: boolean;
     limit: number;
 };
+
+/**
+ * The straightest of the branches leaving a joint. They are followed over
+ * joints where nothing else meets them, so splitting one changes nothing.
+ */
+export function straightOn(
+    graph: TrackGraph,
+    paths: TrackPaths,
+    branches: readonly Branch[]
+): Branch {
+    const followed = branches.map(branch => {
+        const parts = [{ path: branch.path, start: 0 }];
+        let last = branch;
+        let limit = branch.limit;
+        while (limit < STRAIGHT_BY) {
+            const { t0Joint, t1Joint } =
+                graph.trackCurveManager.getTrackSegmentWithJoints(
+                    last.segment
+                )!;
+            const joint = last.reversed ? t0Joint : t1Joint;
+            if (graph.getJoint(joint)!.connections.size !== 2) break;
+            const far =
+                sideOf(graph, joint, last.segment) === 'tangent'
+                    ? 'reverseTangent'
+                    : 'tangent';
+            const [next] = branchesFrom(graph, paths, joint, far);
+            if (next === undefined) break;
+            parts.push({ path: next.path, start: limit });
+            limit += next.limit;
+            last = next;
+        }
+        const at = (s: number) => {
+            let i = parts.length - 1;
+            while (i > 0 && parts[i]!.start > s) i--;
+            const { path, start } = parts[i]!;
+            return path.at(s - start);
+        };
+        return { segment: branch.segment, path: { at }, limit };
+    });
+    return branches[straightest(followed)]!;
+}
 
 /** The segments leaving `joint` on `side`. */
 export function branchesFrom(

@@ -293,9 +293,13 @@ export class Junctions {
         return (
             (parted || ends) &&
             Math.abs(one.gauge - two.gauge) < 1e-6 &&
-            [...windows.keys()].every(
-                n => curves.getTrackSegmentWithJoints(n)!.trackStyle !== 'slab'
-            )
+            [...windows.keys()].every(n => {
+                const segment = curves.getTrackSegmentWithJoints(n)!;
+                return (
+                    segment.trackStyle !== 'slab' &&
+                    Math.abs(segment.gauge - one.gauge) < 1e-6
+                );
+            })
         );
     }
 }

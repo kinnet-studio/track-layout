@@ -391,6 +391,41 @@ describe('detail of tracks that cross', () => {
         expect(drawn()).toEqual(fresh(at));
     });
 
+    it("draws a junction's turnouts with it, not again on their own", () => {
+        layScissors(new Layer(graph), 4, 8, 200);
+        settle(at);
+        // Four turnouts and a crossing, all in one.
+        const { _assemblies } = batches() as unknown as {
+            _assemblies: Map<string, unknown>;
+        };
+        expect(_assemblies.size).toBe(1);
+    });
+
+    it('builds a large junction in parts, and drops them all', () => {
+        // A ladder of tracks 3 m apart, crossed by one that runs along it.
+        const layer = new Layer(graph);
+        const tracks = Array.from({ length: 30 }, (_, i) =>
+            layer.segment(
+                [3 * i - 45, -10],
+                Math.PI / 2,
+                [3 * i - 45, 10],
+                Math.PI / 2
+            )
+        );
+        const along = layer.segment([-60, 0], 0, [60, 0], 0);
+        settle(at);
+        const { _assemblies } = batches() as unknown as {
+            _assemblies: Map<string, { pieces: unknown[] }>;
+        };
+        const [junction, ...others] = [..._assemblies.values()];
+        expect(others).toEqual([]);
+        expect(junction!.pieces).toHaveLength(3);
+        expect(drawn()).toEqual(fresh(at));
+        for (const n of [along, ...tracks]) graph.removeTrackSegment(n);
+        settle(at);
+        expect(drawn()).toEqual({ rails: [], sleepers: [] });
+    });
+
     it('draws the same from whichever side it comes into range', () => {
         layScissors(new Layer(graph), 4, 8, 200);
         settle(at);

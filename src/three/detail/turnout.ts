@@ -665,11 +665,18 @@ function leftToRight(
     };
 }
 
+/** How far on from a joint its straightest branch is told (m). */
+export const STRAIGHT_BY = 10;
+
 /** The branch that strays least from the joint's heading; ties go to the lower number. */
 export function straightest(
-    ordered: readonly Pick<TurnoutBranch, 'segment' | 'path' | 'limit'>[]
+    ordered: readonly {
+        segment: number;
+        path: Pick<SegmentPath, 'at'>;
+        limit: number;
+    }[]
 ): number {
-    const s = Math.min(10, ...ordered.map(b => b.limit));
+    const s = Math.min(STRAIGHT_BY, ...ordered.map(b => b.limit));
     const stray = ordered.map(({ path }) => {
         const a = path.at(0);
         const p = path.at(s);

@@ -23,8 +23,13 @@ export const SAME_FACE = 0.001;
 export const LAP = 0.001;
 /** Tracks crossing more steeply than this are cut square: the cosine. */
 export const SQUARE = Math.SQRT1_2;
+/** The same where they bend, and are shallower where they cross. */
+const LEAST_COS = 0.6;
 
-/** One track of a junction: a window of a segment. */
+/**
+ * One track of a junction: a window of a segment, and on over joints where
+ * nothing else meets it. Distances are its first segment's.
+ */
 export class Track {
     readonly left: Edge;
     readonly right: Edge;
@@ -40,9 +45,8 @@ export class Track {
         readonly span: Span,
         readonly half: number
     ) {
-        const reach = chain.reach(BEYOND);
-        this._from = Math.max(reach.from, span.from - BEYOND);
-        const to = Math.min(reach.to, span.to + BEYOND);
+        const { from, to } = this.reach(BEYOND);
+        this._from = from;
         const count = Math.max(1, Math.ceil((to - this._from) / GRID));
         this._step = (to - this._from) / count;
         this._points = Array.from({ length: count + 1 }, (_, i) =>
@@ -84,8 +88,24 @@ export class Track {
         };
     }
 
-    edge(hand: Hand): Edge {
-        return hand === LEFT ? this.left : this.right;
+    /** How far the track goes, looking no further than `by` past its window. */
+    reach(by: number): Span {
+        const { chain, span } = this;
+        const past = Math.max(-span.from, span.to - chain.length, 0);
+        const reach = chain.reach(past + by);
+        return {
+            from: Math.max(reach.from, span.from - by),
+            to: Math.min(reach.to, span.to + by),
+        };
+    }
+
+    /**
+     * The joint its window starts at, or ends at for a `way` of 1, and the
+     * segment there. Null where the window stops in between.
+     */
+    ends(way: 1 | -1): { joint: number; segment: number } | null {
+        const { from, to } = this.span;
+        return this.chain.ends(way > 0 ? to : from, way);
     }
 }
 
@@ -294,7 +314,7 @@ export class Edge {
             if (d <= SAME_FACE) return RAIL.head;
             if (this.leaves(other.track, s)) return d < BLADE.tip ? 0 : d + LAP;
         }
-        if (cos < SQUARE || this.steep.has(other.track)) return RAIL.head;
+        if (cos < LEAST_COS || this.steep.has(other.track)) return RAIL.head;
         const flangeway = FLANGEWAY / cos;
         if (same) return d - flangeway < FROG.nose ? 0 : d - flangeway;
         if (d <= -flangeway) return RAIL.head;
