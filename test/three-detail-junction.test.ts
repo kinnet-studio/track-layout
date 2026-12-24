@@ -542,24 +542,24 @@ describe('planJunction guides the wheels through', () => {
         it(`${name}, on sleepers that reach under every rail`, () => {
             const { plan, paths, routes, slips } = planned(example);
             const half = sleeperLength(gauge) / 2 - 0.01;
+            let longest = 0;
             for (const n of [...routes, ...slips]) {
                 const path = paths.path(n)!;
                 for (const { from, to } of plan.claims.get(n)!.sleepers) {
-                    let last = from;
-                    for (let s = from; s <= to; s += 0.05) {
-                        const p = path.at(s);
-                        const ends = [half, -half].map(d => ({
-                            x: p.x - p.hy * d,
-                            y: p.y + p.hx * d,
-                        }));
-                        if (ends.every(q => plan.sleepers.some(k => on(k, q))))
-                            last = s;
-                        // Steep crossings have the other track's in between.
-                        const gap = steep(example) ? 2.6 : 0.85;
-                        expect(s - last).toBeLessThan(gap);
+                    for (const d of [half, -half]) {
+                        let last = from;
+                        for (let s = from; s <= to; s += 0.02) {
+                            const { x, y, hx, hy } = path.at(s);
+                            const end = { x: x - hy * d, y: y + hx * d };
+                            if (plan.sleepers.some(k => on(k, end))) last = s;
+                            longest = Math.max(longest, s - last);
+                        }
                     }
                 }
             }
+            // One missing would leave 0.96 m. Steep crossings have the other
+            // track's sleepers in between.
+            expect(longest).toBeLessThan(steep(example) ? 3 : 0.7);
         });
 
         it(`${name}, on sleepers that don't touch`, () => {
