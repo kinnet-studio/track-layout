@@ -55,10 +55,15 @@ export type Guides = { rails: PlannedRail[]; plates: PlannedPlate[] };
 export function layGuides(edges: readonly Edge[]): Guides {
     const frogs = findFrogs(edges);
     const rails: PlannedRail[] = [];
+    const laid: Line[] = [];
+    const lay = (rail: PlannedRail) => {
+        rails.push(rail);
+        laid.push(lineOf(rail));
+    };
     const plates: PlannedPlate[] = [];
     /** Whether a flangeway part beside `edge` at `s` has room. */
     const fits = (edge: Edge, s: number, shift: number, joined?: Edge) =>
-        clear(edges, rails, edge, s, shift, joined);
+        clear(edges, laid, edge, s, shift, joined);
 
     // The two wings of a frog may come close at its throat, so both are found
     // before either is laid.
@@ -66,7 +71,7 @@ export function layGuides(edges: readonly Edge[]): Guides {
         if (same) continue;
         const wings = [a, b].map(side => wing(side, fits));
         for (const found of wings) {
-            if (found !== null) rails.push(found.rail);
+            if (found !== null) lay(found.rail);
         }
         const [first, second] = wings;
         if (!first || !second) continue;
@@ -74,9 +79,9 @@ export function layGuides(edges: readonly Edge[]): Guides {
     }
     for (const frog of frogs) {
         const rail = frog.same ? check(frog, fits) : null;
-        if (rail !== null) rails.push(rail);
+        if (rail !== null) lay(rail);
     }
-    for (const rail of guards(edges, frogs, fits)) rails.push(rail);
+    guards(edges, frogs, fits).forEach(lay);
     return { rails, plates };
 }
 
@@ -85,16 +90,13 @@ function findFrogs(edges: readonly Edge[]): Frog[] {
     const least = Math.cos(GUIDED);
     const found: Frog[] = [];
     edges.forEach((edge, i) => {
-        const { from, to } = edge.track.span;
-        const grid = stations(from, to, STEP);
-        const points = grid.map(s => edge.at(s));
+        const { grid } = edge;
         for (const other of edges.slice(i + 1)) {
             if (other.track === edge.track || !edge.near(other)) continue;
-            let before = other.abreast(points[0]!);
+            const passes = edge.passes(other);
             for (let k = 1; k < grid.length; k++) {
-                const last = before;
-                const after = other.abreast(points[k]!);
-                before = after;
+                const last = passes[k - 1]!;
+                const after = passes[k]!;
                 if (last === null || after === null) continue;
                 if (last.d > 0 === after.d > 0) continue;
                 if (last.same !== after.same || after.cos < least) continue;
@@ -333,7 +335,7 @@ function guards(
  */
 function clear(
     edges: readonly Edge[],
-    laid: readonly PlannedRail[],
+    laid: readonly Line[],
     edge: Edge,
     s: number,
     shift: number,
@@ -364,7 +366,7 @@ function clear(
     }
     const x = here.x + (here.fx * RAIL.head) / 2;
     const y = here.y + (here.fy * RAIL.head) / 2;
-    return laid.every(rail => distance(rail, x, y) > RAIL.head + ROOM);
+    return laid.every(line => !near(line, x, y, RAIL.head + ROOM));
 }
 
 /** How far the strip from `c` to `d` reaches over a rail's head from its face. */
@@ -372,20 +374,32 @@ function reach(c: number, d: number): number {
     return Math.min(RAIL.head, Math.max(c, d)) - Math.max(0, Math.min(c, d));
 }
 
-/** How far the middle of `rail`'s head is from a point. */
-function distance({ rows }: PlannedRail, x: number, y: number): number {
-    let least = Infinity;
-    const middle = ({ x, y, fx, fy, width }: RailRow) => [
-        x + (fx * width) / 2,
-        y + (fy * width) / 2,
+/** The middle of a rail's head, and the box round it. */
+type Line = { x: number[]; y: number[]; box: number[] };
+
+function lineOf({ rows }: PlannedRail): Line {
+    const x = rows.map(r => r.x + (r.fx * r.width) / 2);
+    const y = rows.map(r => r.y + (r.fy * r.width) / 2);
+    const box = [
+        Math.min(...x),
+        Math.min(...y),
+        Math.max(...x),
+        Math.max(...y),
     ];
-    for (let i = 1; i < rows.length; i++) {
-        const [ax, ay] = middle(rows[i - 1]!) as [number, number];
-        const [bx, by] = middle(rows[i]!) as [number, number];
-        const [dx, dy] = [bx - ax, by - ay];
-        const u = ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1);
+    return { x, y, box };
+}
+
+/** Whether a point is within `by` of a line. */
+function near({ x, y, box }: Line, px: number, py: number, by: number) {
+    if (px < box[0]! - by || py < box[1]! - by) return false;
+    if (px > box[2]! + by || py > box[3]! + by) return false;
+    for (let i = 1; i < x.length; i++) {
+        const [ax, ay] = [x[i - 1]!, y[i - 1]!];
+        const [dx, dy] = [x[i]! - ax, y[i]! - ay];
+        const long = dx * dx + dy * dy || 1;
+        const u = ((px - ax) * dx + (py - ay) * dy) / long;
         const v = Math.min(1, Math.max(0, u));
-        least = Math.min(least, Math.hypot(ax + dx * v - x, ay + dy * v - y));
+        if (Math.hypot(ax + dx * v - px, ay + dy * v - py) <= by) return true;
     }
-    return least;
+    return false;
 }

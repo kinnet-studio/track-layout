@@ -49,7 +49,8 @@ function alongside(tracks: readonly Track[]): Track[][] {
     return groups.map(g => g.tracks);
 }
 
-const middle = ({ chain, span }: Track) => chain.at((span.from + span.to) / 2);
+const middle = (track: Track) =>
+    track.at((track.span.from + track.span.to) / 2);
 
 function layAlong(
     tracks: readonly Track[],
@@ -70,8 +71,9 @@ function layAlong(
     hy /= size;
     const along = (p: Point) => (p.x - start.x) * hx + (p.y - start.y) * hy;
     const rows = new Map<number, { p: PathPoint; left: number }[]>();
-    for (const { segment, chain, span } of tracks) {
-        const [first, last] = [chain.at(span.from), chain.at(span.to)];
+    for (const track of tracks) {
+        const { segment, chain, span } = track;
+        const [first, last] = [track.at(span.from), track.at(span.to)];
         const way = along(last) < along(first) ? -1 : 1;
         const [a, b] = [first, last]
             .map(p => along(p) / SLEEPER_PITCH)
@@ -82,7 +84,7 @@ function layAlong(
             const s = station(k * SLEEPER_PITCH, from);
             from = s;
             hits.push(s);
-            const p = chain.at(s);
+            const p = track.at(s);
             if (way < 0) {
                 p.hx = -p.hx;
                 p.hy = -p.hy;
@@ -101,7 +103,7 @@ function layAlong(
         /** Where the track is `u` along, looking on from `s`. */
         function station(u: number, s: number): number {
             for (let i = 0; i < 6; i++) {
-                const p = chain.at(s);
+                const p = track.at(s);
                 const off = u - along(p);
                 s += off / (p.hx * hx + p.hy * hy);
                 s = Math.min(span.to, Math.max(span.from, s));

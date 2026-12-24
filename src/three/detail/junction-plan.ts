@@ -367,7 +367,6 @@ function cutRails(edge: Edge, graph: TrackGraph): PlannedRail[] {
     const stations = edge
         .changes(from, to)
         .concat(blades.flatMap(b => [b.tip, b.heel]))
-        .filter(s => s >= from && s <= to)
         .sort((a, b) => a - b)
         .filter((s, i, all) => i === 0 || s - all[i - 1]! > 1e-5);
     type Row = ReturnType<Edge['row']>;
