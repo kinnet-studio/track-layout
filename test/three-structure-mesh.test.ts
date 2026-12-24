@@ -447,3 +447,25 @@ it('has no slit across a track beside the end of another', () => {
         }
     }
 });
+
+it('has no end within a turnout', () => {
+    for (const climb of [0, 0.03]) {
+        const layer = new Layer(graph, { at: [0, 100 * climb * 20] });
+        straight(layer, -40, 0);
+        straight(layer, 0, 100, 0, [6, 6 + 100 * climb]);
+        arc(layer, [0, 0], 0, 200, 0.35);
+    }
+    const ends: string[] = [];
+    for (const { fine, plain } of build().built) {
+        for (const { geometry } of [fine, plain]) {
+            const at = geometry.getAttribute('position');
+            const normals = geometry.getAttribute('normal');
+            for (let i = 0; i < at.count; i++) {
+                const x = at.getX(i);
+                if (Math.abs(normals.getX(i)) > 0.9 && x > 0.1 && x < 20)
+                    ends.push(`${x.toFixed(2)} ${at.getZ(i).toFixed(2)}`);
+            }
+        }
+    }
+    expect(ends).toEqual([]);
+});

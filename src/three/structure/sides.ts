@@ -4,6 +4,8 @@ import type { Deck, Hand, Site } from './site.js';
 
 /** Side by side, the two decks run a little into each other (m). */
 const LAP = 0.02;
+/** This near to its end a track may be about to leave a side to itself (m). */
+const AT_END = 0.2;
 
 /**
  * How a deck or an embankment ends on one side of a track: open, with an edge
@@ -22,7 +24,7 @@ export type DeckSide = {
     under: number;
     /** The track that a joined deck goes on under. */
     next?: { segment: number; s: number };
-    /** How far that one turns away, for each metre across. */
+    /** Where that track ends, how far it turns away for each metre across. */
     skew?: number;
 };
 
@@ -53,22 +55,25 @@ export function deckSide(
         const reach = Math.min(DECK.half, limit.at);
         return { edge: 'open', reach, top, under };
     }
-    const q = site.path(limit.segment).at(limit.s);
+    const path = site.path(limit.segment);
+    const q = path.at(limit.s);
     const other = site.deck(limit.segment, q);
     if (other.kind !== 'viaduct') {
         const reach = Math.min(DECK.half, limit.at);
         return { edge: 'flush', reach, top, under };
     }
-    return {
+    const side: DeckSide = {
         edge: 'joined',
         reach: limit.at + LAP,
         top: (top + other.top) / 2,
         under: (under + other.under) / 2,
         next: { segment: limit.segment, s: limit.s },
-        skew: Math.abs(
-            (p.hx * q.hy - p.hy * q.hx) / (p.hx * q.hx + p.hy * q.hy || 1)
-        ),
     };
+    if (Math.min(limit.s, path.length - limit.s) < AT_END) {
+        const along = p.hx * q.hx + p.hy * q.hy || 1;
+        side.skew = Math.abs((p.hx * q.hy - p.hy * q.hx) / along);
+    }
+    return side;
 }
 
 /** The side of the embankment that segment `n` has at `p`, with its top at `top`. */

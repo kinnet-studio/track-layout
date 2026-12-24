@@ -439,7 +439,8 @@ export function addDeck(
             if (!stops(a, b)) continue;
             const ahead = a.edge === 'joined';
             const [joined, open] = ahead ? [a, b] : [b, a];
-            const { skew = 0 } = stations[ahead ? i : i + 1]![name];
+            const { skew } = stations[ahead ? i : i + 1]![name];
+            if (skew === undefined) continue;
             const by =
                 b.p.s - a.p.s + Math.min(skew, 1) * (open.reach - joined.reach);
             const way = ahead ? -1 : 1;
