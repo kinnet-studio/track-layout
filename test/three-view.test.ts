@@ -252,4 +252,32 @@ describe('TrackView3D while orbiting', () => {
         scene.dispose();
         info.mockRestore();
     });
+
+    it('says how much a pixel covers, for a camera and a screen', () => {
+        const graph = new TrackGraph();
+        const scene = new TrackScene(graph);
+        const view = new TrackView3D(fakeCanvas(), scene, {
+            autoRender: false,
+        });
+        spyOn(view['_renderer'], 'render').mockImplementation(() => {});
+        const update = spyOn(scene, 'updateDetail');
+        view.setTopDown({
+            position: { x: 0, y: 0 },
+            zoomLevel: 10,
+            rotation: 0,
+            viewPortWidth: 1280,
+            viewPortHeight: 800,
+        });
+        view.enterOrbit();
+        const pixel = (ratio: number) => {
+            view.resize(1280, 800, ratio);
+            view.renderIfNeeded();
+            return update.mock.lastCall![1]!;
+        };
+        // A 45° camera sees 0.828 m of what is a metre away.
+        expect(pixel(1)).toBeCloseTo(0.8284 / 800, 6);
+        expect(pixel(2)).toBeCloseTo(0.8284 / 1600, 6);
+        view.dispose();
+        scene.dispose();
+    });
 });

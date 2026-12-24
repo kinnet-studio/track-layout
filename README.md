@@ -431,7 +431,9 @@ needs the optional peer `three`, `>=0.186.1 <0.188`, and imports nothing from Pi
       guard rails and long sleepers. It is built over a few frames as the
       camera moves, and freed as the camera leaves it and on `leaveOrbit()`;
       with `autoRender: false`, keep calling `renderIfNeeded()`. Ballast shows
-      its stones up close.
+      its stones up close. Where a pixel covers more than 3 cm (about 29 m
+      from the camera on an 800-pixel-high canvas, twice that at a pixel ratio
+      of 2) rails and sleepers have fewer faces, too small to miss.
     - **Turnouts.** A joint side with two or more tracks is drawn as a
       turnout, worked out from their curves: left, right, wye, curved or
       three-way. The blades lie for the straightest branch, and for the

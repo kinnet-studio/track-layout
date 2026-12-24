@@ -140,6 +140,22 @@ describe('SegmentBatch', () => {
         batch.dispose();
     });
 
+    it('hides an entry and shows it again, and nothing else', () => {
+        const batch = new SegmentBatch(material, 'batch:test');
+        const [a, b] = [batch.add(plane(1, 1)), batch.add(plane(1, 1))];
+        const seen = () =>
+            [a, b].map(h => batch.mesh.getVisibleAt(h.instanceId));
+        batch.setVisible(a, false);
+        expect(seen()).toEqual([false, true]);
+        batch.setVisible(a, true);
+        expect(seen()).toEqual([true, true]);
+        // A new entry shows, even in a hidden one's place.
+        batch.setVisible(a, false);
+        batch.remove(a);
+        const c = batch.add(plane(1, 1));
+        expect(batch.mesh.getVisibleAt(c.instanceId)).toBe(true);
+    });
+
     it("dispose frees the batch's geometry once", () => {
         const batch = new SegmentBatch(material, 'test');
         batch.add(plane(1, 1));

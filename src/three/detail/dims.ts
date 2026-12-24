@@ -27,6 +27,18 @@ export const RAIL = {
 };
 export const RAIL_TOP = SLEEPER_TOP + RAIL.height;
 
+/**
+ * Rails and sleepers have fewer faces where a pixel covers more than `pixel`
+ * metres of them, and too little of the rest would show.
+ */
+export const COARSE = {
+    pixel: 0.03,
+    /** Fine ones stay so until they are this many times as far away. */
+    keep: 1.25,
+    /** How far a rail may stray for want of a section (m). */
+    stray: 0.01,
+};
+
 /** The support under each rail on slab track: along and across the track. */
 export const SLAB_BLOCK = { along: 0.3, across: 0.36 };
 

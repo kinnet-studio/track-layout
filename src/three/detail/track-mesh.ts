@@ -1,12 +1,14 @@
 import { BufferGeometry, Float32BufferAttribute } from 'three';
 
 import {
+    COARSE,
     RAIL,
     SLAB_BLOCK,
     SLEEPER_TOP,
     SLEEPER_WIDTH,
     sleeperLength,
 } from './dims.js';
+import { thin } from './rail-shape.js';
 import { type SegmentPath, samplePath } from './segment-path.js';
 
 type Vec3 = [number, number, number];
@@ -56,16 +58,44 @@ function railOutline(width: number, drop: number): [number, number][] {
     ];
 }
 
-const OUTLINE = railOutline(RAIL.head, 0).length;
-/** The outline's edge that is the running surface. */
-const TOP_EDGE = 5;
-/** The four-sided parts a section divides into: foot, its slope, web, head. */
-const CAP_QUADS = [
-    [0, 1, 10, 11],
-    [1, 2, 9, 10],
-    [2, 3, 8, 9],
-    [4, 5, 6, 7],
-] as const;
+/** The same between the foot's edges and the head's: two sides and a top. */
+function coarseOutline(width: number, drop: number): [number, number][] {
+    const outline = railOutline(width, drop);
+    return [0, 5, 6, 11].map(i => outline[i]!);
+}
+
+/** A way to draw a rail's cross-section. */
+type Section = {
+    outline: (width: number, drop: number) => [number, number][];
+    edges: number;
+    /** The outline's edge that is the running surface. */
+    top: number;
+    /** The edge that is planed to lie against a neighbour, if it shows. */
+    planed: number | null;
+    /** The four-sided parts it divides into. */
+    caps: readonly (readonly [number, number, number, number])[];
+};
+const FINE_SECTION: Section = {
+    outline: railOutline,
+    edges: 11,
+    top: 5,
+    planed: 6,
+    // The foot, its slope, the web and the head.
+    caps: [
+        [0, 1, 10, 11],
+        [1, 2, 9, 10],
+        [2, 3, 8, 9],
+        [4, 5, 6, 7],
+    ],
+};
+const COARSE_SECTION: Section = {
+    outline: coarseOutline,
+    edges: 3,
+    top: 1,
+    // Its side reaches down to the foot, and would be bright all the way.
+    planed: null,
+    caps: [[0, 1, 2, 3]],
+};
 
 /** Collects flat-shaded faces into one indexed geometry. */
 export class DetailMesh {
@@ -73,10 +103,15 @@ export class DetailMesh {
     private readonly _normals: number[] = [];
     private readonly _running: number[] | null;
     private readonly _index: number[] = [];
+    private readonly _coarse: boolean;
 
-    /** `running` adds the `aRunning` attribute the rail materials read. */
-    constructor(options: { running?: boolean } = {}) {
+    /**
+     * `running` adds the `aRunning` attribute the rail materials read.
+     * `coarse` leaves out what is too small to see from afar (`COARSE`).
+     */
+    constructor(options: { running?: boolean; coarse?: boolean } = {}) {
         this._running = options.running === true ? [] : null;
+        this._coarse = options.coarse === true;
     }
 
     get empty(): boolean {
@@ -84,16 +119,18 @@ export class DetailMesh {
     }
 
     /**
-     * Loft a rail through `rows`. `running` gives its top the bright strip
+     * Loft a rail through `sections`. `running` gives its top the bright strip
      * wheels leave; `caps` closes an end that lies in the open.
      */
     rail(
-        rows: readonly RailRow[],
+        sections: readonly RailRow[],
         running: boolean,
         caps: RailCaps = {}
     ): void {
-        if (rows.length < 2) return;
-        const outlines = rows.map(row => railOutline(row.width, row.drop));
+        if (sections.length < 2) return;
+        const rows = this._coarse ? thin(sections, COARSE.stray) : sections;
+        const section = this._coarse ? COARSE_SECTION : FINE_SECTION;
+        const outlines = rows.map(r => section.outline(r.width, r.drop));
         const point = (row: number, i: number): Vec3 => {
             const r = rows[row]!;
             const [across, up] = outlines[row]![i]!;
@@ -103,7 +140,7 @@ export class DetailMesh {
                 r.z + SLEEPER_TOP + up,
             ];
         };
-        for (let edge = 0; edge + 1 < OUTLINE; edge++) {
+        for (let edge = 0; edge < section.edges; edge++) {
             let before: { a: number; b: number; normal: Vec3 } | null = null;
             for (let i = 0; i < rows.length; i++) {
                 const r = rows[i]!;
@@ -124,8 +161,9 @@ export class DetailMesh {
                         : (before?.normal ?? [0, 0, -1]);
                 // The wheels keep the top bright. So is the field side where
                 // the rail is planed to lie against its neighbour.
-                const planed = edge === TOP_EDGE + 1 && r.width < RAIL.head;
-                const bright = running && (edge === TOP_EDGE || planed) ? 1 : 0;
+                const planed = edge === section.planed && r.width < RAIL.head;
+                const bright =
+                    running && (edge === section.top || planed) ? 1 : 0;
                 const a = this._vertex(point(i, edge), normal, bright);
                 const b = this._vertex(point(i, edge + 1), normal, bright);
                 if (before !== null) this._quad(before.a, before.b, b, a);
@@ -141,7 +179,7 @@ export class DetailMesh {
             const dy = rows[end]!.y - rows[next]!.y;
             const length = Math.hypot(dx, dy) || 1;
             const normal: Vec3 = [dx / length, dy / length, 0];
-            for (const corners of CAP_QUADS) {
+            for (const corners of section.caps) {
                 const [a, b, c, d] = corners.map(i =>
                     this._vertex(point(end, i), normal, 0)
                 ) as [number, number, number, number];
@@ -164,7 +202,7 @@ export class DetailMesh {
     /**
      * A sleeper from its left end to its right, square to the line between
      * them, `along` metres wide. `slope` tilts it with the track. It stands on
-     * the ballast and has no bottom.
+     * the ballast and has no bottom, and a coarse one has no ends.
      */
     sleeper(
         from: { x: number; y: number },
@@ -202,7 +240,9 @@ export class DetailMesh {
         ];
         const top = around.map(([end, side]) => corner(end, side, SLEEPER_TOP));
         const foot = around.map(([end, side]) => corner(end, side, 0));
+        // Its left end, back, right end and front.
         for (let i = 0; i < 4; i++) {
+            if (this._coarse && i % 2 === 0) continue;
             const j = (i + 1) % 4;
             const [a, b, c, d] = [foot[i]!, foot[j]!, top[j]!, top[i]!].map(p =>
                 this._vertex(p, normals[i]!, 0)

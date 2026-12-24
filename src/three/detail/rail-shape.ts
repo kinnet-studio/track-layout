@@ -83,3 +83,34 @@ export function flare(
     const u = 1 - Math.abs(end - s) / FROG.flare;
     return u > 0 ? u * spread : 0;
 }
+
+/** The rows that matter: the rest lie within `stray` of straight lines between them (m). */
+export function thin(rows: readonly RailRow[], stray: number): RailRow[] {
+    const keep = new Set([0, rows.length - 1]);
+    const split = (a: number, b: number) => {
+        const [p, q] = [rows[a]!, rows[b]!];
+        const [dx, dy] = [q.x - p.x, q.y - p.y];
+        const square = dx * dx + dy * dy;
+        let worst = stray;
+        let at = -1;
+        for (let i = a + 1; i < b; i++) {
+            const r = rows[i]!;
+            const u = ((r.x - p.x) * dx + (r.y - p.y) * dy) / square;
+            const off = Math.max(
+                ...(['x', 'y', 'z', 'width', 'drop'] as const).map(key =>
+                    Math.abs(r[key] - p[key] - (q[key] - p[key]) * u)
+                )
+            );
+            if (off > worst) {
+                worst = off;
+                at = i;
+            }
+        }
+        if (at < 0) return;
+        keep.add(at);
+        split(a, at);
+        split(at, b);
+    };
+    split(0, rows.length - 1);
+    return rows.filter((_, i) => keep.has(i));
+}

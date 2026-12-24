@@ -97,6 +97,11 @@ export class SegmentBatch {
         this.mesh.visible = this.mesh.instanceCount > 0;
     }
 
+    /** Draw `handle`'s entry or leave it out. A new entry is drawn. */
+    setVisible(handle: BatchHandle, visible: boolean): void {
+        this.mesh.setVisibleAt(handle.instanceId, visible);
+    }
+
     get stats(): BatchStats {
         return {
             liveVertices: this.liveVertices,

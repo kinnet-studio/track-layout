@@ -4,7 +4,7 @@ import type { TrackGraph } from '../../tracks/track.js';
 import type { TrackMaterials } from '../materials.js';
 import { type BatchHandle, SegmentBatch } from '../segment-batch.js';
 import { type Span, branchesFrom } from './chain.js';
-import { SLEEPER_PITCH, SLEEPER_WIDTH } from './dims.js';
+import { COARSE, SLEEPER_PITCH, SLEEPER_WIDTH } from './dims.js';
 import { type JunctionPlan, planningJunction } from './junction-plan.js';
 import { type Junction, Junctions, turnoutKey } from './junctions.js';
 import type { SegmentPath } from './segment-path.js';
@@ -40,7 +40,11 @@ type Depends = { segments: Set<number>; joints: Set<number> };
 type Piece = {
     box: Box3;
     build: (rails: DetailMesh, sleepers: DetailMesh) => void;
-    drawn: { rails?: BatchHandle; sleepers?: BatchHandle } | null;
+    drawn: {
+        rails?: BatchHandle;
+        sleepers?: BatchHandle;
+        coarse: boolean;
+    } | null;
 };
 
 /** The parts of a segment that a turnout or a junction draws, not the segment. */
@@ -64,7 +68,7 @@ type Assembly = {
     pieces: Piece[] | null;
 };
 
-/** The nearest thing left to do: draw a piece, or cut up a segment first. */
+/** Something to do: draw a piece, perhaps again, or cut up a segment first. */
 type Work = { distance: number } & (
     | { piece: Piece; segment?: undefined }
     | { segment: number; piece?: undefined }
@@ -74,6 +78,8 @@ type Work = { distance: number } & (
  * Detailed track around the camera, in two batched meshes. Track is built
  * nearest first as it comes into range, a few milliseconds a frame, and
  * dropped as it leaves. `uDetailRadius` never reaches past what is built.
+ *
+ * Further off it is drawn coarse (`COARSE`), and again, fine, as it nears.
  */
 export class TrackDetail {
     readonly sleepers: SegmentBatch;
@@ -120,18 +126,26 @@ export class TrackDetail {
     }
 
     /**
-     * Build and drop detail for a camera at `camera`. Whether more is left to
-     * build for the next frame.
+     * Build and drop detail for a camera at `camera`, where a pixel covers
+     * `pixel` metres of what is a metre away. Whether more is left to build
+     * for the next frame.
      */
-    update(camera: Vector3): boolean {
+    update(camera: Vector3, pixel: number): boolean {
         this._forgetChanged();
+        const fine = COARSE.pixel / pixel;
         const work: Work[] = [];
+        /** Drawn finer than they need be: that only costs time. */
+        const tooFine: Work[] = [];
         const consider = (piece: Piece) => {
             const distance = piece.box.distanceToPoint(camera);
             if (piece.drawn === null) {
                 if (distance < BUILD_RADIUS) work.push({ distance, piece });
             } else if (distance > DROP_RADIUS) {
                 this._drop(piece);
+            } else if (piece.drawn.coarse) {
+                if (distance < fine) work.push({ distance, piece });
+            } else if (distance > COARSE.keep * fine) {
+                tooFine.push({ distance, piece });
             }
         };
 
@@ -153,10 +167,10 @@ export class TrackDetail {
         const nearestLast = () => work.sort((a, b) => b.distance - a.distance);
         nearestLast();
         const until = performance.now() + BUILD_MS;
-        while (work.length > 0) {
-            const next = work.pop()!;
+        while (work.length + tooFine.length > 0) {
+            const next = (work.pop() ?? tooFine.pop())!;
             if (next.piece !== undefined) {
-                this._draw(next.piece);
+                this._draw(next.piece, next.distance > fine);
             } else if (this._plan(next.segment, until)) {
                 this._open(next.segment).forEach(consider);
                 nearestLast();
@@ -165,12 +179,13 @@ export class TrackDetail {
             }
             if (performance.now() >= until) break;
         }
-        const nearestLeft = work[work.length - 1]?.distance ?? Infinity;
-        this._materials.uniforms.uDetailRadius.value = Math.min(
-            DETAIL_RADIUS,
-            nearestLeft
-        );
-        return work.length > 0;
+        let radius = DETAIL_RADIUS;
+        for (const { distance, piece } of work) {
+            // A piece to draw again shows as it is until then.
+            if (!piece?.drawn) radius = Math.min(radius, distance);
+        }
+        this._materials.uniforms.uDetailRadius.value = radius;
+        return work.length + tooFine.length > 0;
     }
 
     dispose(): void {
@@ -415,9 +430,11 @@ export class TrackDetail {
         };
     }
 
-    private _draw(piece: Piece): void {
-        const rails = new DetailMesh({ running: true });
-        const sleepers = new DetailMesh();
+    /** Draw `piece`, in place of how it is drawn now. */
+    private _draw(piece: Piece, coarse: boolean): void {
+        this._drop(piece);
+        const rails = new DetailMesh({ running: true, coarse });
+        const sleepers = new DetailMesh({ coarse });
         piece.build(rails, sleepers);
         const add = (mesh: DetailMesh, batch: SegmentBatch) => {
             if (mesh.empty) return undefined;
@@ -429,6 +446,7 @@ export class TrackDetail {
         piece.drawn = {
             rails: add(rails, this.rails),
             sleepers: add(sleepers, this.sleepers),
+            coarse,
         };
     }
 

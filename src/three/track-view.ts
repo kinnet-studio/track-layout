@@ -309,7 +309,9 @@ export class TrackView3D {
         this._needsRender = false;
         const orbiting = this.orbiting;
         const camera = orbiting ? this._orbitCamera : this._topDownCamera;
-        const building = orbiting && this._scene.updateDetail(camera.position);
+        const building =
+            orbiting &&
+            this._scene.updateDetail(camera.position, this._pixelAtAMetre());
         const materials = this._scene.materials;
         materials.update(camera, this._heightCss);
         materials.setDetailVisible(
@@ -405,6 +407,13 @@ export class TrackView3D {
         camera.near = near;
         camera.far = far;
         camera.updateProjectionMatrix();
+    }
+
+    /** How much a pixel covers of what is a metre from the orbit camera (m). */
+    private _pixelAtAMetre(): number {
+        const { fov, zoom } = this._orbitCamera;
+        const pixels = this._heightCss * this._renderer.getPixelRatio();
+        return (2 * Math.tan((fov * Math.PI) / 360)) / zoom / pixels;
     }
 
     private _updateAspect(): void {

@@ -14,7 +14,7 @@ import {
     within,
 } from './junction-track.js';
 import type { Junction, Junctions } from './junctions.js';
-import { type Hand, LEFT, RIGHT, STEP, bend } from './rail-shape.js';
+import { type Hand, LEFT, RIGHT, STEP, bend, thin } from './rail-shape.js';
 import type { PathPoint } from './segment-path.js';
 import type { RailRow } from './track-mesh.js';
 import { LEVEL, type TrackPaths } from './track-paths.js';
@@ -120,7 +120,7 @@ export function* planningJunction(
             { rails: spans, sleepers: under.get(n) ?? [] },
         ])
     );
-    for (const rail of rails) rail.rows = thin(rail.rows);
+    for (const rail of rails) rail.rows = thin(rail.rows, THIN);
     return { rails, plates: guides.plates, sleepers, claims };
 }
 
@@ -490,35 +490,4 @@ function cutRails(edge: Edge, graph: TrackGraph): PlannedRail[] {
             },
         ];
     });
-}
-
-/** The rows that matter: the rest lie on straight lines between them. */
-function thin(rows: RailRow[]): RailRow[] {
-    const keep = new Set([0, rows.length - 1]);
-    const split = (a: number, b: number) => {
-        const [p, q] = [rows[a]!, rows[b]!];
-        const [dx, dy] = [q.x - p.x, q.y - p.y];
-        const square = dx * dx + dy * dy;
-        let worst = THIN;
-        let at = -1;
-        for (let i = a + 1; i < b; i++) {
-            const r = rows[i]!;
-            const u = ((r.x - p.x) * dx + (r.y - p.y) * dy) / square;
-            const stray = Math.max(
-                ...(['x', 'y', 'z', 'width', 'drop'] as const).map(key =>
-                    Math.abs(r[key] - p[key] - (q[key] - p[key]) * u)
-                )
-            );
-            if (stray > worst) {
-                worst = stray;
-                at = i;
-            }
-        }
-        if (at < 0) return;
-        keep.add(at);
-        split(a, at);
-        split(at, b);
-    };
-    split(0, rows.length - 1);
-    return rows.filter((_, i) => keep.has(i));
 }
