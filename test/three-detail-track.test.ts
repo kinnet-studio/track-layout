@@ -91,7 +91,12 @@ describe('SegmentPath', () => {
     });
 
     it('bends between slopes, from either end', () => {
-        const heights = { from: 1, to: 3, startSlope: 0, endSlope: 0.01 };
+        const heights = {
+            from: 1,
+            to: 3,
+            start: { slope: 0, room: Infinity },
+            end: { slope: 0.01, room: Infinity },
+        };
         const on = new SegmentPath(bend(), heights);
         const back = new SegmentPath(bend(), heights, true);
         expect(on.at(0)).toMatchObject({ z: 1, slope: 0 });
@@ -103,6 +108,28 @@ describe('SegmentPath', () => {
             const q = back.at(on.length - s);
             expect(q.z).toBeCloseTo(a.z, 9);
             expect(q.slope).toBeCloseTo(0 - a.slope, 9);
+        }
+    });
+
+    it('is sampled where it bends, however long it is', () => {
+        const end = { slope: 0, room: Infinity };
+        const heights = { from: 0, to: 27, start: end, end };
+        const long = new BCurve([
+            { x: 0, y: 0 },
+            { x: 900, y: 0 },
+        ]);
+        for (const reversed of [false, true]) {
+            const path = new SegmentPath(long, heights, reversed);
+            const points = samplePath(path, 0, path.length, 0.01);
+            expect([points[0]!.s, points.at(-1)!.s]).toEqual([0, 900]);
+            for (const [i, b] of points.slice(1).entries()) {
+                const a = points[i]!;
+                expect(b.s).toBeGreaterThan(a.s);
+                const middle = path.at((a.s + b.s) / 2).z;
+                expect(Math.abs((a.z + b.z) / 2 - middle)).toBeLessThan(0.011);
+            }
+            // Only the bends take more than a point or two.
+            expect(points.length).toBeLessThan(24);
         }
     });
 

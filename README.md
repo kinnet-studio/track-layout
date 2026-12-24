@@ -96,9 +96,10 @@ third argument, and the example above lays flat track at 0 m.
   A height the joint already has changes nothing.
 - **Between joints.** Track keeps its joints' heights and bends gradually from
   one gradient to the next, within the steeper segment, where a joint has two
-  segments or more. Level track stays level. A slope gets up to a third
-  steeper in its middle to make up for its bends. `graph.getSegmentHeights(n)`
-  gives a segment's heights and the slopes at its ends. From its length and
+  segments or more. Level track stays level. Past a bend, a slope is up to a
+  third steeper for a while, until it is back on the straight line between its
+  ends. `graph.getSegmentHeights(n)` gives a segment's heights, and at each end
+  its slope and the room it has to bend in. From its length and
   those, a `HeightProfile` works out `heightAt(s)` and `slopeAt(s)`, `s`
   metres from its t = 0. The three.js scene draws track so. The Pixi
   renderers, seen from above, and `getElevationAtT` go straight from one end's
@@ -418,7 +419,9 @@ needs the optional peer `three`, `>=0.186.1 <0.188`, and imports nothing from Pi
   them that now bend another way.
     - `bounds()` gives the layout's extent in scene coordinates.
     - `onChange(listener)` calls back after any segment is added, changed or
-      removed, and returns a function that stops it.
+      removed, and returns a function that stops it. The edit may still be
+      going on, so render after it, in the next frame say, as `requestRender()`
+      does.
     - `setGround(sampler)` gives the ground's height, `getHeight(x, y)` in
       metres at a point of the board, for what raised track stands on. Without
       it the ground is flat at 0 m. Call it again when the heights change.

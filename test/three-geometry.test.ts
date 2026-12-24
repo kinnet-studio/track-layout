@@ -7,6 +7,7 @@ import {
     BALLAST_DEPTH,
     BALLAST_SLOPE_RUN,
     MAX_CHORD_ERROR,
+    MAX_RISE_ERROR,
     SLAB_DEPTH,
     type SegmentShape,
     buildSegmentGeometries,
@@ -107,7 +108,7 @@ describe('sampleSegment', () => {
         for (const p of sampleSegment(curve, { from: 2, to: 8 }))
             expect(p.z).toBeCloseTo(
                 2 + (6 * curve.lengthAtT(p.t)) / fullLength,
-                9
+                3
             );
     });
 
@@ -159,15 +160,20 @@ describe('sampleSegment', () => {
         ]);
     });
 
-    it('follows the bends between slopes within 2 cm, exact at the ends', () => {
-        const heights = { from: 0, to: 3.2, startSlope: 0, endSlope: 0 };
-        for (const curve of [STRAIGHT(80), GENTLE()]) {
+    it('follows the bends between slopes within 5 mm, exact at the ends', () => {
+        const heights = {
+            from: 0,
+            to: 3.2,
+            start: { slope: 0, room: Infinity },
+            end: { slope: 0, room: Infinity },
+        };
+        for (const curve of [STRAIGHT(80), STRAIGHT(900), GENTLE()]) {
             const profile = new HeightProfile(curve.fullLength, heights);
             const s = sampleSegment(curve, heights);
             expect([s[0]!.z, s.at(-1)!.z]).toEqual([0, 3.2]);
-            // Enough to look round, and few enough to draw.
-            expect(s.length).toBeGreaterThan(6);
-            expect(s.length).toBeLessThan(40);
+            // Where the bends turn and end, and few more.
+            expect(s.length).toBeGreaterThanOrEqual(6);
+            expect(s.length).toBeLessThan(60);
             for (let i = 0; i + 1 < s.length; i++) {
                 const [a, b] = [s[i]!, s[i + 1]!];
                 const [from, to] = [a.t, b.t].map(t => curve.lengthAtT(t));
@@ -175,7 +181,7 @@ describe('sampleSegment', () => {
                     const z = profile.heightAt(from! + (to! - from!) * u);
                     expect(
                         Math.abs(z - (a.z + (b.z - a.z) * u))
-                    ).toBeLessThanOrEqual(MAX_CHORD_ERROR * 1.5);
+                    ).toBeLessThanOrEqual(MAX_RISE_ERROR * 1.2);
                 }
             }
         }
@@ -480,7 +486,12 @@ describe('catenary', () => {
     });
 
     it('stands masts and hangs the wire over the bends between slopes', () => {
-        const elevation = { from: 0, to: 6, startSlope: 0, endSlope: 0 };
+        const elevation = {
+            from: 0,
+            to: 6,
+            start: { slope: 0, room: Infinity },
+            end: { slope: 0, room: Infinity },
+        };
         const { catenary, rails } = buildSegmentGeometries(
             shape({ curve: STRAIGHT(100), electrified: true, elevation })
         );
@@ -489,7 +500,7 @@ describe('catenary', () => {
             v => Math.abs(v.x - 25) < 0.2 && Math.abs(v.y) > 1 && v.z < 6
         );
         const quarter = profile.heightAt(25);
-        expect(quarter).toBeLessThan(1.1);
+        expect(quarter).toBeLessThan(1.4);
         expect(Math.min(...base.map(v => v.z))).toBeCloseTo(quarter, 5);
         // The wire keeps its height over the rails.
         const wire = verts(catenary!).filter(v => Math.abs(v.y) < 0.03);

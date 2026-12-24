@@ -1,88 +1,116 @@
+/** How a segment meets the track beyond one of its ends. */
+export type SegmentEnd = {
+    /** The rise there for each metre from t = 0 towards t = 1. */
+    slope: number;
+    /** How far from the end the segment may bend, in metres. */
+    room: number;
+};
+
 /**
- * The heights of a segment, in metres, at t = 0 and t = 1, and the slopes the
- * track has there: its rise for each metre from t = 0 towards t = 1. Where a
- * slope is missing the segment goes straight up to that end.
+ * The heights of a segment, in metres, at t = 0 and t = 1, and how it meets
+ * the track beyond them. It goes straight up to an end that has no `start` or
+ * `end`.
  */
 export type SegmentHeights = {
     from: number;
     to: number;
-    startSlope?: number;
-    endSlope?: number;
+    start?: SegmentEnd;
+    end?: SegmentEnd;
 };
 
 /** The radius that track bends with, from one slope to another (m). */
-const RADIUS = 2000;
-/** The most of a segment that the bend at one of its ends takes. */
-const SHARE = 1 / 4;
+const RADIUS = 400;
 
 /**
- * How high track runs along a segment, by distance from its t = 0. It bends
- * from the slope at each end to a steady one between, so that it meets the
- * next segment without a corner. It never leaves the heights of the ends as
- * long as their slopes aren't steeper than the segment, or against it.
+ * A bend from the slope at an end of a segment to the segment's own. It is
+ * `turn` metres long and goes a third too far, which brings the track back to
+ * the straight line between the segment's ends over twice as far again. From
+ * there on it is as if there were no bend.
+ */
+type Bend = { turn: number; change: number };
+
+/** `change` is how much steeper the segment is than its end, on the way in. */
+function bendOf(length: number, change: number, room: number): Bend {
+    const most = Math.min(room, length / 2) / 3;
+    return {
+        turn: Math.min(most, (RADIUS * 4 * Math.abs(change)) / 3),
+        change,
+    };
+}
+
+/** How far above the straight line the track is, `s` metres from the end. */
+function offLine({ turn, change }: Bend, s: number): number {
+    if (s < turn) return change * s * ((2 * s) / (3 * turn) - 1);
+    const left = 3 * turn - s;
+    return left > 0 ? (-change * left * left) / (12 * turn) : 0;
+}
+
+/** How much steeper than the straight line it is there. */
+function steeper({ turn, change }: Bend, s: number): number {
+    if (s < turn) return change * ((4 * s) / (3 * turn) - 1);
+    const left = 3 * turn - s;
+    return left > 0 ? (change * left) / (6 * turn) : 0;
+}
+
+/**
+ * How high track runs along a segment, by distance from its t = 0. It is
+ * straight, but bends near an end whose slope is another, so that it meets the
+ * next segment without a corner. It stays between the heights of its ends as
+ * long as their slopes aren't steeper than the segment, or against it, and is
+ * then a third steeper than the straight line at most.
  */
 export class HeightProfile {
-    /** The slope between the bends. */
-    private readonly _steady: number;
-    /** How far the bends reach from t = 0 and from t = 1. */
-    private readonly _start: number;
-    private readonly _end: number;
+    private readonly _slope: number;
+    private readonly _start: Bend;
+    private readonly _end: Bend;
 
     constructor(
         readonly length: number,
         private readonly _heights: SegmentHeights
     ) {
-        const { from, to, startSlope, endSlope } = _heights;
-        const mean = length > 0 ? (to - from) / length : 0;
-        const reach = (slope: number | undefined, steady: number) =>
-            slope === undefined
-                ? 0
-                : Math.min(length * SHARE, RADIUS * Math.abs(steady - slope));
-        // What the bends lose of the rise, the part between makes up for. The
-        // bends reach further as it gets steeper; each round at least halves
-        // what is left to find.
-        let steady = mean;
-        for (let i = 0; i < 60 && length > 0; i++) {
-            const lost =
-                reach(startSlope, steady) * (steady - (startSlope ?? steady)) +
-                reach(endSlope, steady) * (steady - (endSlope ?? steady));
-            const next = mean + lost / (2 * length);
-            if (next === steady) break;
-            steady = next;
-        }
-        this._steady = steady;
-        this._start = reach(startSlope, steady);
-        this._end = reach(endSlope, steady);
+        const { from, to, start, end } = _heights;
+        const slope = length > 0 ? (to - from) / length : 0;
+        this._slope = slope;
+        this._start = bendOf(
+            length,
+            slope - (start?.slope ?? slope),
+            start?.room ?? 0
+        );
+        // The way in from t = 1 is the other way.
+        this._end = bendOf(
+            length,
+            (end?.slope ?? slope) - slope,
+            end?.room ?? 0
+        );
+    }
+
+    /**
+     * Where its bends turn and end, in order, by distance from t = 0. Between
+     * them the slope changes evenly.
+     */
+    get bends(): number[] {
+        const [start, end] = [this._start.turn, this._end.turn];
+        const along = [start, 3 * start];
+        const back = [this.length - 3 * end, this.length - end];
+        return [...(start > 0 ? along : []), ...(end > 0 ? back : [])];
     }
 
     heightAt(s: number): number {
-        const { from, to, startSlope = 0, endSlope = 0 } = this._heights;
+        const { from, to } = this._heights;
         const left = this.length - s;
         if (s <= 0) return from;
         if (left <= 0) return to;
-        const steady = this._steady;
-        if (s < this._start) {
-            const bend = (steady - startSlope) / (2 * this._start);
-            return from + startSlope * s + bend * s * s;
-        }
-        if (left < this._end) {
-            const bend = (steady - endSlope) / (2 * this._end);
-            return to - endSlope * left - bend * left * left;
-        }
-        const bent = ((startSlope - steady) * this._start) / 2;
-        return from + bent + steady * s;
+        return s < left
+            ? from + this._slope * s + offLine(this._start, s)
+            : to - this._slope * left + offLine(this._end, left);
     }
 
     /** The rise for each metre from t = 0 towards t = 1. */
     slopeAt(s: number): number {
-        const { startSlope = 0, endSlope = 0 } = this._heights;
         const along = Math.min(this.length, Math.max(0, s));
         const left = this.length - along;
-        const steady = this._steady;
-        if (along < this._start)
-            return startSlope + ((steady - startSlope) * along) / this._start;
-        if (left < this._end)
-            return endSlope + ((steady - endSlope) * left) / this._end;
-        return steady;
+        return along < left
+            ? this._slope + steeper(this._start, along)
+            : this._slope - steeper(this._end, left);
     }
 }

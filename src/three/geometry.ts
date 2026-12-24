@@ -10,6 +10,8 @@ import type { TrackSegmentWithElevation, TrackStyle } from '../tracks/types.js';
 
 /** The most a sampled chord may stray from the curve, in metres (0.2 px at 10 px/m). */
 export const MAX_CHORD_ERROR = 0.02;
+/** The same upwards and downwards: detailed sleepers stand on this ballast. */
+export const MAX_RISE_ERROR = 0.005;
 
 /** Ballast: the sides drop this far (m) over `BALLAST_SLOPE_RUN` of horizontal run. */
 export const BALLAST_DEPTH = 0.3;
@@ -120,35 +122,78 @@ function distanceToChord(p: Point3, a: Point3, b: Point3): number {
 const CHECKS = [1 / 8, 2 / 8, 3 / 8, 4 / 8, 5 / 8, 6 / 8, 7 / 8];
 const MAX_DEPTH = 14;
 
-/** The height at the curve's parameter t. */
+const MIN_STEPS = 16;
+const MAX_STEPS = 4096;
+
+/** The arc length from t = 0 at `i / steps`, in steps of about one metre. */
+export function lengthTable(curve: BCurve): Float64Array {
+    const steps = Math.min(
+        MAX_STEPS,
+        Math.max(MIN_STEPS, Math.ceil(curve.fullLength))
+    );
+    const table = new Float64Array(steps + 1);
+    let last = curve.get(0);
+    for (let i = 1; i <= steps; i++) {
+        const p = curve.get(i / steps);
+        table[i] = table[i - 1]! + Math.hypot(p.x - last.x, p.y - last.y);
+        last = p;
+    }
+    return table;
+}
+
+/** The curve's parameter at arc length `s`, by its `lengthTable`. */
+export function parameterAt(table: Float64Array, s: number): number {
+    const steps = table.length - 1;
+    let low = 0;
+    let high = steps;
+    while (high - low > 1) {
+        const middle = (low + high) >> 1;
+        if (table[middle]! <= s) low = middle;
+        else high = middle;
+    }
+    const step = table[high]! - table[low]!;
+    const part = step > 0 ? (s - table[low]!) / step : 0;
+    return Math.min(1, Math.max(0, (low + part) / steps));
+}
+
+/** The height at the curve's parameter t, and the t where it bends. */
 function heightsAlong(
     curve: BCurve,
     heights: SegmentHeights
-): (t: number) => number {
+): { heightAt: (t: number) => number; bends: number[] } {
     const { from, to } = heights;
-    // Level track is level all along, and distances take a while.
-    if (from === to) return () => from;
-    const profile = new HeightProfile(curve.fullLength, heights);
-    return t =>
-        t <= 0 ? from : t >= 1 ? to : profile.heightAt(curve.lengthAtT(t));
+    // Level track is level all along.
+    if (from === to) return { heightAt: () => from, bends: [] };
+    const table = lengthTable(curve);
+    const steps = table.length - 1;
+    const profile = new HeightProfile(table[steps]!, heights);
+    const heightAt = (t: number) => {
+        const i = Math.min(steps - 1, Math.floor(t * steps));
+        const before = table[i]!;
+        return profile.heightAt(
+            before + (table[i + 1]! - before) * (t * steps - i)
+        );
+    };
+    return { heightAt, bends: profile.bends.map(s => parameterAt(table, s)) };
 }
 
 /**
- * Sample a curve so every chord stays within `MAX_CHORD_ERROR` of it, with
- * steps sized from the curve itself (a straight needs only its ends). The
- * list includes t = 0 and t = 1 exactly.
+ * Sample a curve so every chord stays within `MAX_CHORD_ERROR` of it, and
+ * within `MAX_RISE_ERROR` of its height, with steps sized from the curve itself
+ * (a straight needs only its ends). The list includes t = 0 and t = 1 exactly.
  */
 export function sampleSegment(
     curve: BCurve,
     heights: SegmentHeights
 ): SegmentSample[] {
     const ts: number[] = [0];
-    const heightAt = heightsAlong(curve, heights);
-    // The track bends upwards and downwards too, so the chord error is
-    // measured in 3D.
+    const { heightAt, bends } = heightsAlong(curve, heights);
+    // The error is measured in 3D, with the heights exaggerated for their
+    // smaller limit.
+    const steep = MAX_CHORD_ERROR / MAX_RISE_ERROR;
     const at = (t: number): Point3 => {
         const p = curve.get(t);
-        return { x: p.x, y: p.y, z: heightAt(t) };
+        return { x: p.x, y: p.y, z: steep * heightAt(t) };
     };
     const walk = (
         t0: number,
@@ -173,7 +218,11 @@ export function sampleSegment(
             ts.push(t1);
         }
     };
-    walk(0, at(0), 1, at(1), 0);
+    // A bend can hide between the points that are checked along a long segment.
+    for (const t of [...bends, 1]) {
+        const last = ts[ts.length - 1]!;
+        if (t - last > 1e-9) walk(last, at(last), t, at(t), 0);
+    }
 
     return ts.map(t => {
         const p = curve.get(t);
@@ -420,7 +469,7 @@ function buildCatenary(shape: SegmentShape, samples: SegmentSample[]) {
         ? Math.max(ballastHw, (shape.bedWidth ?? DEFAULT_BED_WIDTH) / 2)
         : ballastHw;
 
-    const heightAt = heightsAlong(curve, shape.elevation);
+    const { heightAt } = heightsAlong(curve, shape.elevation);
 
     // Masts: the 2D rule, at arc-length fractions i / count, ends included.
     const count = Math.max(1, Math.floor(curve.fullLength / MAST_SPACING));

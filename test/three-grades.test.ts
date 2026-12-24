@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { type BatchedMesh, PerspectiveCamera, Vector3 } from 'three';
 
+import { TrackPaths } from '../src/three/detail/track-paths.js';
+import { readTurnout } from '../src/three/detail/turnout.js';
 import type { SegmentBatch } from '../src/three/segment-batch.js';
+import { Site } from '../src/three/structure/site.js';
+import { deckStations } from '../src/three/structure/stations.js';
 import { type PartName, TrackScene } from '../src/three/track-scene.js';
 import { TrackGraph } from '../src/tracks/track.js';
 import { Layer } from './junction-layouts.js';
@@ -119,6 +123,61 @@ describe('track where the gradient changes', () => {
         const laid = [lay(0, 50, 0, 1), lay(50, 125, 1, 2.5)];
         const ts = sceneOf();
         for (const n of laid) expect(railTop(ts, n)).toHaveLength(2);
+    });
+});
+
+describe('tracks that climb side by side', () => {
+    it('leave level track together, however long each is, and fit a turnout', () => {
+        const [length, turn] = [40, 40 / 300];
+        const far: [number, number] = [
+            300 * Math.sin(turn),
+            300 * (1 - Math.cos(turn)),
+        ];
+        lay(-60, 0, 0, 0);
+        const main = lay(0, 100, 0, 2.5);
+        const branch = layer.segment([0, 0], 0, far, turn, [0, 0.025 * length]);
+        const paths = new TrackPaths(graph);
+        const [a, b] = [paths.path(main)!, paths.path(branch)!];
+        for (let s = 0; s <= length; s++)
+            expect(b.at(s).z).toBeCloseTo(a.at(s).z, 3);
+        const { t0Joint } =
+            graph.trackCurveManager.getTrackSegmentWithJoints(main)!;
+        expect(readTurnout(graph, t0Joint, 'tangent')).not.toBeNull();
+    });
+
+    it('keep to one deck, whatever segments each is laid in', () => {
+        const heights = (x: number) => 6 + 0.03 * Math.min(200, Math.max(0, x));
+        const line = (y: number, ...xs: number[]) =>
+            xs
+                .slice(1)
+                .map((x, i) => lay(xs[i]!, x, heights(xs[i]!), heights(x), y));
+        const one = line(0, -60, 0, 200, 260);
+        line(4, -60, 0, 40, 200, 260);
+        const site = new Site(graph, new TrackPaths(graph));
+        for (const n of one)
+            for (const { left } of deckStations(
+                site,
+                n,
+                0,
+                site.path(n).length
+            ))
+                expect(left.edge).toBe('joined');
+    });
+
+    it('still cross on the level where they did, clear of the bends', () => {
+        lay(-160, -100, 0, 0);
+        const ramp = lay(-100, 100, 0, 4);
+        lay(100, 160, 4, 7);
+        const across = layer.segment(
+            [-40, -20],
+            0.4636,
+            [40, 20],
+            0.4636,
+            [2, 2]
+        );
+        const crossings = new TrackPaths(graph).crossings(ramp);
+        expect(crossings).toHaveLength(1);
+        expect([crossings[0]!.a, crossings[0]!.b]).toContain(across);
     });
 });
 

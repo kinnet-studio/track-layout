@@ -1,7 +1,7 @@
 import { Box3, type BufferGeometry, Scene, type Vector3 } from 'three';
 
 import type { TerrainSampler } from '../shared/terrain.js';
-import type { SegmentHeights } from '../tracks/height-profile.js';
+import type { SegmentEnd, SegmentHeights } from '../tracks/height-profile.js';
 import type { TrackGraph } from '../tracks/track.js';
 import { TrackDetail } from './detail/track-detail.js';
 import { buildSegmentGeometries, segmentShapeOf } from './geometry.js';
@@ -219,7 +219,10 @@ export class TrackScene {
             this._showSimple(parts, true);
     }
 
-    /** Calls `listener` after any segment is added, changed or removed. */
+    /**
+     * Calls `listener` after any segment is added, changed or removed. The edit
+     * may still be going on, so render after it, in the next frame say.
+     */
     onChange(listener: () => void): () => void {
         this._listeners.add(listener);
         return () => {
@@ -350,9 +353,13 @@ export class TrackScene {
 /** Whether a segment runs the same with either heights. */
 function sameTrack(a: SegmentHeights, b: SegmentHeights): boolean {
     if (a.from !== b.from || a.to !== b.to) return false;
-    // Level track has no slope to share.
+    // Level track never bends.
     if (a.from === a.to) return true;
-    return a.startSlope === b.startSlope && a.endSlope === b.endSlope;
+    return sameEnd(a.start, b.start) && sameEnd(a.end, b.end);
+}
+
+function sameEnd(a?: SegmentEnd, b?: SegmentEnd): boolean {
+    return a?.slope === b?.slope && a?.room === b?.room;
 }
 
 /** How far the farthest corner of `box` is from `p`. */
