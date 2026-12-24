@@ -5,9 +5,11 @@ import { ABUTMENT, DECK, INTO_GROUND } from './dims.js';
 import type { BankSide, DeckSide, Edge } from './sides.js';
 import type { Hand, Site } from './site.js';
 import type { BankStation, DeckStation } from './stations.js';
-import { ALOFT } from './surfaces.js';
+import { ALOFT, NO_RAILS } from './surfaces.js';
 
 export type Vec3 = [number, number, number];
+/** Where on its face a vertex is: `aSurface` in `surfaces.ts`. */
+export type Surface = [along: number, down: number, up: number, rails: number];
 /** A point of a cross-section: metres out from the track, and its height. */
 type Point = readonly [out: number, z: number];
 
@@ -28,8 +30,7 @@ export class StructureMesh {
         return this._index.length === 0;
     }
 
-    /** `surface` is where on its face it is: `aSurface` in `surfaces.ts`. */
-    vertex(at: Vec3, normal: Vec3, surface: Vec3): number {
+    vertex(at: Vec3, normal: Vec3, surface: Surface): number {
         this._positions.push(...at);
         this._normals.push(...normal);
         this._surface.push(...surface);
@@ -63,14 +64,20 @@ export class StructureMesh {
         from = 0
     ): void {
         const [first, second] = points as [Vec3, Vec3];
-        const [x, y] = unit([second[0] - first[0], second[1] - first[1], 0]);
         const level = Math.abs(towards[2]) > LEVEL;
+        const edge: Vec3 = [second[0] - first[0], second[1] - first[1], 0];
+        const flat: Vec3 = [-towards[1], towards[0], 0];
+        const same = edge[0] * flat[0] + edge[1] * flat[1] >= 0;
+        const [x, y] = unit(
+            level ? edge : same ? flat : [-flat[0], -flat[1], 0]
+        );
         const ids = points.map(at => {
             const [dx, dy] = [at[0] - first[0], at[1] - first[1]];
             return this.vertex(at, towards, [
                 from + dx * x + dy * y,
                 level ? dx * y - dy * x : crest - at[2],
                 Math.min(ALOFT, at[2] - foot),
+                NO_RAILS,
             ]);
         });
         for (let i = 1; i + 1 < ids.length; i++)
@@ -89,7 +96,7 @@ export class StructureMesh {
         );
         geometry.setAttribute(
             'aSurface',
-            new Float32BufferAttribute(this._surface, 3)
+            new Float32BufferAttribute(this._surface, 4)
         );
         geometry.setIndex(this._index);
         return geometry;
@@ -129,22 +136,35 @@ function stops(a: Outline, b: Outline): boolean {
 
 /**
  * Join one side's outlines along the track. `hidden` strips show nothing, and
- * `crest` tells how high rain runs down a strip from.
+ * `crest` tells how high rain runs down a strip from, and `rails` how
+ * high the rails are that it hides, if any.
  */
 function loft(
     mesh: StructureMesh,
     outlines: readonly Outline[],
     hand: Hand,
     hidden: (strip: number, a: Outline, b: Outline) => boolean,
-    crest: (strip: number, points: readonly Point[]) => number
+    crest: (strip: number, points: readonly Point[]) => number,
+    rails: (strip: number, points: readonly Point[]) => number | null = () =>
+        null
 ): void {
     const strips = outlines[0]!.points.length - 1;
-    const surface = ({ p, points }: Outline, k: number, end: 0 | 1): Vec3 => {
+    const surface = (
+        { p, points }: Outline,
+        k: number,
+        end: 0 | 1
+    ): Surface => {
         const [from, to] = [points[k]!, points[k + 1]!];
         const [out, z] = end === 0 ? from : to;
         const width = Math.hypot(to[0] - from[0], to[1] - from[1]);
         const level = Math.abs(to[0] - from[0]) > LEVEL * width;
-        return [p.s, level ? hand * out : crest(k, points) - z, ALOFT];
+        const hidden = rails(k, points);
+        return [
+            p.s,
+            level ? hand * out : crest(k, points) - z,
+            ALOFT,
+            hidden === null ? NO_RAILS : hidden - z,
+        ];
     };
     for (let k = 0; k < strips; k++) {
         /** The last station's two vertices, if the next face can share them. */
@@ -175,7 +195,7 @@ function loft(
                 beside(b.p, hand, ...b0),
                 beside(b.p, hand, ...b1),
             ];
-            const surfaces: [Vec3, Vec3, Vec3, Vec3] = [
+            const surfaces: [Surface, Surface, Surface, Surface] = [
                 surface(a, k, 0),
                 surface(a, k, 1),
                 surface(b, k, 0),
@@ -262,6 +282,12 @@ function cornerOf({ reach, top, under }: DeckSide): number {
     return Math.max(reach - DECK.wing - lean, 0.4 * reach);
 }
 
+/** Where the wing meets the web, on a side of a deck that is `top` high. */
+const rootOf = (side: DeckSide, top: number): Point => [
+    Math.max(cornerOf(side), side.reach - DECK.wing),
+    top - DECK.root,
+];
+
 /** How far out the girder's flat underside goes on a side of a deck. */
 export function undersideOf(side: DeckSide): number {
     return side.edge === 'open' ? cornerOf(side) : side.reach;
@@ -279,12 +305,10 @@ function deckOutline(
         const lower: Point = [reach, side.under];
         return [[0, top], upper, upper, upper, lower, lower, lower, [0, under]];
     }
-    const { parapet, edge, root, wing } = DECK;
+    const { parapet, edge } = DECK;
     const corner = cornerOf(side);
     const inner = plain ? reach : reach - parapet.thickness;
-    const rootAt: Point = plain
-        ? [corner, under]
-        : [Math.max(corner, reach - wing), top - root];
+    const rootAt: Point = plain ? [corner, under] : rootOf(side, top);
     return [
         [0, top],
         [inner, top],
@@ -296,6 +320,10 @@ function deckOutline(
         [0, under],
     ];
 }
+/** How far over a deck its tracks' rails go (m). */
+const RAILS_UP = 0.5;
+/** The strip that is the parapet's top. */
+const RIM = 2;
 /** The strip between the points where a deck's side goes down. */
 const FASCIA = 3;
 /** The strip that is the girder's web, and how much the wing shelters it (m). */
@@ -324,9 +352,14 @@ export function addDeck(
             (strip, a, b) =>
                 strip === FASCIA && a.edge === 'joined' && b.edge === 'joined',
             (strip, points) =>
-                strip === WEB ? points[5]![1] + SHELTER : points[3]![1]
+                strip === WEB ? points[5]![1] + SHELTER : points[3]![1],
+            (strip, points) =>
+                strip === RIM || strip === FASCIA
+                    ? points[0]![1] + RAILS_UP
+                    : null
         );
-        const close = ({ p, points }: Outline, way: 1 | -1) => {
+        const close = (i: number, way: 1 | -1) => {
+            const { p, points } = outlines[i]!;
             const [middle, inner, innerTop, outerTop, edge, root, corner, low] =
                 points as [
                     Point,
@@ -354,8 +387,22 @@ export function addDeck(
                 );
             }
         };
-        if (ends.start) close(outlines[0]!, -1);
-        if (ends.end) close(outlines[outlines.length - 1]!, 1);
+        // A plain girder is filled in under its wings, where a fine one that
+        // goes on from it would show that it is hollow.
+        const fill = (i: number, way: 1 | -1) => {
+            const { p, points } = outlines[i]!;
+            const { top, [name]: side } = stations[i]!;
+            if (!plain || side.edge !== 'open') return;
+            mesh.face(
+                [points[4]!, rootOf(side, top), points[6]!].map(at =>
+                    beside(p, hand, ...at)
+                ),
+                [p.hx * way, p.hy * way, 0],
+                points[3]![1]
+            );
+        };
+        (ends.start ? close : fill)(0, -1);
+        (ends.end ? close : fill)(stations.length - 1, 1);
     }
 }
 

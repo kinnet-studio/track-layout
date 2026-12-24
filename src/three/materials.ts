@@ -13,6 +13,7 @@ import {
     ballastHalfWidthForGauge,
 } from '../shared/track-dimensions.js';
 import {
+    NO_RAILS,
     type StructureScans,
     StructureTextures,
     bankLook,
@@ -276,20 +277,22 @@ const HIDE_FAR = /* glsl */ `
  * surfaces' three pixels, and the detail keeps its own order.
  */
 const DETAIL_PULL = {
-    pars: WIDTH_GLSL,
+    pars: `${WIDTH_GLSL}
+// Moves what is at \`at\` in view space as an offset of \`pixels\` moves a flat
+// face \`above\` it.
+void pullForward(vec4 at, float above, float pixels) {
+    float depth = -at.z;
+    if (depth <= 0.0) return;
+    vec3 up = (viewMatrix * vec4(0.0, 0.0, 1.0, 0.0)).xyz;
+    float steep = max(0.01, abs(dot(normalize(at.xyz + above * up), up)));
+    float pull = min(pixels * metresPerPixelAt(depth) / steep, 0.5 * depth);
+    gl_Position.z = gl_Position.w *
+        (projectionMatrix[3][2] - projectionMatrix[2][2] * (depth - pull)) /
+        (depth - pull);
+}
+`,
     projected: /* glsl */ `
-    float detailDepth = -mvPosition.z;
-    if (detailDepth > 0.0) {
-        vec3 up = (viewMatrix * vec4(0.0, 0.0, 1.0, 0.0)).xyz;
-        float steep = max(0.01, abs(dot(normalize(mvPosition.xyz), up)));
-        float pull = min(
-            3.5 * metresPerPixelAt(detailDepth) / steep,
-            0.5 * detailDepth
-        );
-        gl_Position.z = gl_Position.w *
-            (projectionMatrix[3][2] - projectionMatrix[2][2] * (detailDepth - pull)) /
-            (detailDepth - pull);
-    }`,
+    pullForward(mvPosition, 0.0, 3.5);`,
 };
 
 // ---------------------------------------------------------------------------
@@ -486,6 +489,20 @@ function farRails(uniforms: TrackUniforms, runningColor: number): Extension {
     };
 }
 
+/**
+ * A viaduct, with the look `look`. Its parapets come forward more than the track
+ * behind them, which would show through otherwise.
+ */
+function hidingRails(uniforms: TrackUniforms, look: Extension): Extension {
+    return {
+        ...look,
+        uniforms: { ...uniforms, ...look.uniforms },
+        vertexPars: DETAIL_PULL.pars + look.vertexPars,
+        vertexProjected: /* glsl */ `
+    if (aSurface.w < ${f(NO_RAILS / 2)}) pullForward(mvPosition, aSurface.w, 5.0);`,
+    };
+}
+
 /** A detailed part: nothing far from the camera, and clear of the surfaces. */
 function near(uniforms: TrackUniforms): Extension {
     return {
@@ -669,7 +686,7 @@ export class TrackMaterials {
     private readonly structures = new StructureTextures();
     /** The concrete of viaducts, and that of their piers. */
     readonly girders = lambert('girders', 0xbab7ae, null, () =>
-        girderLook(this.structures)
+        hidingRails(this.uniforms, girderLook(this.structures))
     );
     readonly piers = lambert('piers', 0xaeaba2, null, () =>
         pierLook(this.structures)

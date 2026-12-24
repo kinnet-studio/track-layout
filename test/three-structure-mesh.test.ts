@@ -9,6 +9,7 @@ import {
 
 import type { TerrainSampler } from '../src/shared/terrain.js';
 import { TrackPaths } from '../src/three/detail/track-paths.js';
+import { DECK } from '../src/three/structure/dims.js';
 import { Site } from '../src/three/structure/site.js';
 import {
     type Stretch,
@@ -209,6 +210,28 @@ describe('the deck', () => {
                 lay(new Layer(graph, { backwards, turn: 0.4, height: 6 }));
                 checkDecks(build());
             });
+        }
+    }
+});
+
+it('closes a plain girder where a fine one goes on from it', () => {
+    straight(new Layer(graph), 0, 80);
+    const { built } = build();
+    expect(built).toHaveLength(2);
+    const [near, far] = built as [Built, Built];
+    const top = 6 - 0.3;
+    // Under the wing, which the plain version fills up.
+    const out = DECK.half - 0.75 * DECK.wing;
+    const z = top - DECK.root - 0.3;
+    const caster = new Raycaster();
+    for (const y of [out, -out]) {
+        for (const [from, way, meshes] of [
+            [20, 1, [near.fine, far.plain]],
+            [60, -1, [far.fine, near.plain]],
+        ] as const) {
+            caster.set(new Vector3(from, y, z), new Vector3(way, 0, 0));
+            const [hit] = caster.intersectObjects([...meshes], false);
+            expect(hit?.point.x).toBeCloseTo(40, 3);
         }
     }
 });

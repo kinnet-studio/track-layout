@@ -174,4 +174,29 @@ describe('StructureMesh.face', () => {
             [0, 2],
         ]);
     });
+
+    it('measures an upright face across, whichever edge comes first', () => {
+        const mesh = new StructureMesh();
+        mesh.face(
+            [
+                [5, 1, 0],
+                [5, 1, 2],
+                [5, 4, 2],
+                [5, 4, 0],
+            ],
+            [1, 0, 0],
+            2
+        );
+        const surface = mesh.geometry().getAttribute('aSurface');
+        const rows = [0, 1, 2, 3].map(i => [
+            Math.abs(surface.getX(i)),
+            surface.getY(i),
+        ]);
+        expect(rows).toEqual([
+            [0, 2],
+            [0, 0],
+            [3, 0],
+            [3, 2],
+        ]);
+    });
 });

@@ -16,10 +16,13 @@ import { grainTexture } from './grain.js';
  *  x  metres along the bridge, or around a column
  *  y  metres down from the edge that rain runs off; across, on a level face
  *  z  metres up from the foot, or `ALOFT` for what doesn't stand on the ground
+ *  w  metres up to the rails that it stands before, or `NO_RAILS`
  */
 
 /** `aSurface.z` well off the ground (m). */
 export const ALOFT = 99;
+/** `aSurface.w` of what hides no rails. */
+export const NO_RAILS = 99;
 
 /**
  * Photographs to draw structures with. They repeat, so each has to tile, with
@@ -101,12 +104,12 @@ const f = (n: number): string =>
 const vec2 = (x: number, y: number): string => `vec2(${f(x)}, ${f(y)})`;
 
 const VERTEX_PARS = /* glsl */ `
-attribute vec3 aSurface;
+attribute vec4 aSurface;
 varying vec3 vSurface;
 varying vec2 vGround;
 varying float vFacing;`;
 const VERTEX_MAIN = /* glsl */ `
-    vSurface = aSurface;
+    vSurface = aSurface.xyz;
     vGround = transformed.xy;
     vFacing = normal.z;`;
 

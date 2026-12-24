@@ -468,10 +468,13 @@ describe('TrackMaterials shaders', () => {
                 vertexShader.indexOf('#include', from + 1)
             );
         };
-        expect(pull(m.detailRails)).toContain('gl_Position.z =');
+        expect(pull(m.detailRails)).toContain('pullForward(mvPosition, 0.0,');
         expect(pull(m.detailRails)).toBe(pull(m.detailSleepers));
-        expect(pull(m.rails)).not.toContain('gl_Position');
-        for (const part of [m.detailRails, m.detailSleepers]) {
+        // So do a viaduct's parapets, which hide them; nothing else does.
+        expect(pull(m.girders)).toContain('pullForward(mvPosition, aSurface.w');
+        for (const part of [m.rails, m.piers, m.banks])
+            expect(pull(part)).not.toContain('pullForward');
+        for (const part of [m.detailRails, m.detailSleepers, m.girders]) {
             expect(compiled(part).uniforms.uFovTan).toBe(m.uniforms.uFovTan);
         }
     });
