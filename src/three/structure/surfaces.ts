@@ -105,15 +105,29 @@ const vec2 = (x: number, y: number): string => `vec2(${f(x)}, ${f(y)})`;
 
 const VERTEX_PARS = /* glsl */ `
 attribute vec4 aSurface;
+uniform sampler2D uConcrete;
+uniform sampler2D uGrass;
 varying vec3 vSurface;
 varying vec2 vGround;
-varying float vFacing;`;
+varying float vFacing;
+varying vec3 vConcreteMean;
+varying vec3 vGrassMean;
+
+// A photograph's smallest copy is its mean colour.
+vec3 meanOf(sampler2D photo) {
+    return max(textureLod(photo, vec2(0.5), 16.0).rgb, 0.02);
+}`;
 const VERTEX_MAIN = /* glsl */ `
     vSurface = aSurface.xyz;
     vGround = transformed.xy;
-    vFacing = normal.z;`;
+    vFacing = normal.z;
+    vConcreteMean = meanOf(uConcrete);
+    vGrassMean = meanOf(uGrass);`;
 
 const { size, panels, lines } = CONCRETE_SCAN;
+/** The photographs' colour and relief are gone at so much of them a pixel. */
+const COLOUR_GONE = 0.12;
+const RELIEF_GONE = 0.02;
 const FRAGMENT_PARS = /* glsl */ `
 uniform sampler2D uGrain;
 uniform sampler2D uConcrete;
@@ -121,6 +135,8 @@ uniform sampler2D uConcreteNormal;
 varying vec3 vSurface;
 varying vec2 vGround;
 varying float vFacing;
+varying vec3 vConcreteMean;
+varying vec3 vGrassMean;
 
 // How much of the pixel around x lies on lines \`width\` wide, \`pitch\` apart.
 // Lines thinner than a pixel fade rather than shimmer.
@@ -145,10 +161,12 @@ vec2 moved(vec2 at) {
     return at + by / ${vec2(panels[0], panels[1])};
 }
 
-// How a photograph varies, about 1. Its smallest copy is its mean colour.
-vec3 varies(sampler2D photo, vec2 at, vec2 dx, vec2 dy) {
-    return textureGrad(photo, at, dx, dy).rgb /
-        max(textureLod(photo, at, 16.0).rgb, 0.02);
+// How much of a photograph shows: 1 near by, and 0 where a pixel covers so much
+// of it, across the shorter way, that only its mean is left. \`dx\` and \`dy\` are
+// how far a pixel goes on it.
+float shows(vec2 dx, vec2 dy, float most) {
+    float pixel = sqrt(min(dot(dx, dx), dot(dy, dy)));
+    return 1.0 - smoothstep(0.5 * most, most, pixel);
 }
 
 vec3 concrete(vec3 colour, float seams, out vec2 relief) {
@@ -165,9 +183,16 @@ vec3 concrete(vec3 colour, float seams, out vec2 relief) {
     vec2 dx = dFdx(scan);
     vec2 dy = dFdy(scan);
     scan = moved(scan);
-    vec3 detail = pow(varies(uConcrete, scan, dx, dy), vec3(1.8));
-    colour *= mix(vec3(1.0), detail, panelled);
-    relief = panelled * (2.0 * textureGrad(uConcreteNormal, scan, dx, dy).xy - 1.0);
+    float seen = panelled * shows(dx, dy, ${f(COLOUR_GONE)});
+    if (seen > 0.0) {
+        vec3 detail = textureGrad(uConcrete, scan, dx, dy).rgb / vConcreteMean;
+        colour *= mix(vec3(1.0), detail * detail, seen);
+    }
+    relief = vec2(0.0);
+    float felt = panelled * shows(dx, dy, ${f(RELIEF_GONE)});
+    if (felt > 0.0) {
+        relief = felt * (2.0 * textureGrad(uConcreteNormal, scan, dx, dy).xy - 1.0);
+    }
 
     // Joints between the pours.
     colour *= 1.0 - seams;
@@ -208,7 +233,8 @@ vec3 raised(vec3 normal, vec3 place, vec2 at, vec2 relief) {
 /** How much deeper than real the relief is, to show by daylight. */
 const RELIEF = 3;
 const RAISE = /* glsl */ `
-    normal = raised(normal, -vViewPosition, onScan(), ${f(RELIEF)} * relief);`;
+    vec3 bumpy = raised(normal, -vViewPosition, onScan(), ${f(RELIEF)} * relief);
+    if (relief != vec2(0.0)) normal = bumpy;`;
 
 /**
  * The girder is cast in lengths, and its sides show the joint between each two.
@@ -250,7 +276,7 @@ const BANK_MAIN = /* glsl */ `
         float finer = texture2D(uGrain, at.yx / 0.6).g - 0.5;
         vec2 blades = at / ${f(GRASS_SIZE)};
         vec3 grass = diffuseColor.rgb * (1.0 + 0.5 * broad + 0.3 * fine + 0.2 * finer) *
-            varies(uGrass, blades, dFdx(blades), dFdy(blades));
+            texture2D(uGrass, blades).rgb / vGrassMean;
         float bare = smoothstep(0.12, 0.42, patches + 0.6 * broad);
         grass = mix(grass, uSoil * (1.0 + 0.6 * fine), 0.35 * bare);
         vec3 gravel = uGravel * (1.0 + 0.7 * fine + 0.5 * finer);
