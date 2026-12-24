@@ -185,6 +185,42 @@ describe('TrackScene.updateDetail', () => {
         expect(drawn()).toEqual(fresh(at));
     });
 
+    it('builds more a frame where frames take long, but not after a rest', () => {
+        for (let i = 0; i < 12; i++) {
+            connect(joint(0, i * 5), joint(400, i * 5));
+        }
+        const at = camera(200, -30);
+        let clock = 0;
+        // Every look at the clock takes a millisecond.
+        const now = spyOn(performance, 'now').mockImplementation(
+            () => (clock += 1)
+        );
+        const built = () => batches()!.rails.stats.liveInstances;
+        /** How much each update builds, when they are `gap` ms apart. */
+        const run = (gap: number): number[] => {
+            scene.clearDetail();
+            const steps: number[] = [];
+            let before = 0;
+            let more = true;
+            while (more) {
+                clock += gap;
+                more = scene.updateDetail(at);
+                steps.push(built() - before);
+                before = built();
+            }
+            return steps;
+        };
+        const quick = run(10);
+        const slow = run(50);
+        const slower = run(5000);
+        now.mockRestore();
+        expect(slow.length).toBeLessThan(quick.length / 2);
+        // There is a limit, so that the view still answers.
+        expect(slower.length).toBeGreaterThan(5);
+        // Nothing was being built before the first.
+        expect(slower[0]).toBe(quick[0]!);
+    });
+
     it('drops detail the camera has left behind', () => {
         connect(joint(0), joint(5000));
         settle(camera(200));

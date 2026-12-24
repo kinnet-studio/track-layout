@@ -26,8 +26,12 @@ const DROP_RADIUS = 195;
 const STRETCH = 30;
 /** About how many rail sections a part of a junction has at most. */
 const SECTIONS = 400;
-/** How long one update may go on building (ms). It always builds something. */
-const BUILD_MS = 4;
+/**
+ * How long one update may go on building: a share of the time since the last,
+ * within limits (ms). Where the frames are slow to draw, building only a little
+ * in each would take many of them. It always builds something.
+ */
+const BUILD = { share: 0.25, least: 4, most: 16 };
 /** After an edit to more segments than this, everything is built again. */
 const MANY = 50;
 /** How far track reaches to the sides of its centreline, at most (m). */
@@ -94,6 +98,8 @@ export class TrackDetail {
         Generator<void, JunctionPlan | null>
     >();
     private readonly _planned = new Map<string, JunctionPlan | null>();
+    /** When the last update was, if it left more to build. */
+    private _building: number | null = null;
     /** Segments changed since the last update. */
     private readonly _changed = new Set<number>();
 
@@ -166,7 +172,11 @@ export class TrackDetail {
 
         const nearestLast = () => work.sort((a, b) => b.distance - a.distance);
         nearestLast();
-        const until = performance.now() + BUILD_MS;
+        const now = performance.now();
+        const since = now - (this._building ?? now);
+        const until =
+            now +
+            Math.min(BUILD.most, Math.max(BUILD.least, BUILD.share * since));
         while (work.length + tooFine.length > 0) {
             const next = (work.pop() ?? tooFine.pop())!;
             if (next.piece !== undefined) {
@@ -185,7 +195,9 @@ export class TrackDetail {
             if (!piece?.drawn) radius = Math.min(radius, distance);
         }
         this._materials.uniforms.uDetailRadius.value = radius;
-        return work.length + tooFine.length > 0;
+        const more = work.length + tooFine.length > 0;
+        this._building = more ? now : null;
+        return more;
     }
 
     dispose(): void {
