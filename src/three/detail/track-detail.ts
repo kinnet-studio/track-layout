@@ -355,6 +355,11 @@ function turnoutPiece(plan: TurnoutPlan, deadEnd: boolean): Piece {
     for (const { rows } of plan.rails) {
         for (const r of rows) box.expandByPoint(new Vector3(r.x, r.y, r.z));
     }
+    // The long sleepers run on well past the rails of a flat turnout.
+    for (const { from, to, z } of plan.sleepers) {
+        box.expandByPoint(new Vector3(from.x, from.y, z));
+        box.expandByPoint(new Vector3(to.x, to.y, z));
+    }
     return {
         box: box.expandByScalar(MARGIN),
         drawn: null,

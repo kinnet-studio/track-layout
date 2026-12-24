@@ -93,7 +93,7 @@ export type TrackView3DOptions = {
  * It shows the track straight down, lined up with the board camera given to
  * `setTopDown`, or, between `enterOrbit` and `leaveOrbit`, from a perspective
  * camera the user turns with `OrbitControls` on the canvas. While orbiting, a
- * see-through ground plane with a 100 m grid lies at 0 m around the layout, and
+ * see-through ground plane with a 100 m grid lies just under 0 m around the layout, and
  * the track near the camera is drawn in detail. The detail is built over a few
  * frames, so the view keeps rendering until it is done.
  *

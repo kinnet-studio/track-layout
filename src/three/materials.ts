@@ -289,11 +289,13 @@ const STONE_PITCH = 0.055;
 /** The stones fade out as a pixel grows from the first size to the second (m). */
 const STONE_FADE_START = 0.02;
 const STONE_FADE_END = 0.07;
+/** What the stones' shading averages to, found by sampling it. */
+const STONE_MEAN = 0.86;
 
 /**
  * Shades the ballast as loose stones: each point belongs to the nearest of a
- * scatter of centres, a stone has its own shade, and the gaps are dark. The
- * shades average to 1, so the ballast keeps its colour where they fade out.
+ * scatter of centres, a stone has its own shade, and the gaps are dark. It is
+ * scaled to average 1, so the ballast keeps its colour where they fade out.
  */
 const STONES = {
     vertexPars: /* glsl */ `
@@ -347,7 +349,8 @@ float ballastStones(vec2 ground) {
     float turn = 6.2832 * fract(stone.x * 17.0 + stone.y * 5.0);
     float tilt = 0.7 * dot(centre, vec2(cos(turn), sin(turn)));
     float inside = smoothstep(0.0, 0.45, sqrt(second) - sqrt(nearest));
-    return mix(1.0, (0.55 + 0.6 * inside) * (shade + tilt), shown);
+    float light = (0.55 + 0.6 * inside) * (shade + tilt) / ${f(STONE_MEAN)};
+    return mix(1.0, light, shown);
 }
 `,
     fragmentMain: /* glsl */ `
@@ -444,7 +447,8 @@ function widenedSleepers(
         vertexPars: WIDEN_VERTEX.pars + SLEEPER_VERTEX.pars,
         vertexMain: WIDEN_VERTEX.main + SLEEPER_VERTEX.main,
         fragmentPars: SLEEPER_FRAGMENT_PARS + DETAIL_PARS,
-        fragmentMain: HIDE_NEAR + sleeperFragmentMain(style),
+        // The stripes take derivatives, which `discard` must not come before.
+        fragmentMain: sleeperFragmentMain(style) + HIDE_NEAR,
     };
 }
 

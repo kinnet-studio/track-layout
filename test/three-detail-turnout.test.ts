@@ -1,9 +1,13 @@
+import { BCurve } from '@ue-too/curve';
 import type { Point } from '@ue-too/math';
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 
+import { sleeperLength } from '../src/three/detail/dims.js';
+import { SegmentPath } from '../src/three/detail/segment-path.js';
 import {
     type PlannedRail,
     type TurnoutPlan,
+    planTurnout,
     readTurnout,
 } from '../src/three/detail/turnout.js';
 import { TrackGraph } from '../src/tracks/track.js';
@@ -119,6 +123,44 @@ function clearAlong(
         }
     }
     return nearest;
+}
+
+/** Whether a point is in the head of one of `rails`. */
+function insideAny(
+    rails: readonly PlannedRail[],
+    x: number,
+    y: number
+): boolean {
+    return rails.some(({ rows }) =>
+        rows.slice(1).some((b, i) => {
+            const a = rows[i]!;
+            const corners = [
+                [a.x, a.y],
+                [b.x, b.y],
+                [b.x + b.fx * b.width, b.y + b.fy * b.width],
+                [a.x + a.fx * a.width, a.y + a.fy * a.width],
+            ];
+            const sides = corners.map(([cx, cy], k) => {
+                const [dx, dy] = corners[(k + 1) % 4]!;
+                return (dx! - cx!) * (y - cy!) - (dy! - cy!) * (x - cx!);
+            });
+            return sides.every(s => s > 0) || sides.every(s => s < 0);
+        })
+    );
+}
+
+/** Points 20 mm inside both running faces of a planned segment. */
+function toBranch(p: TurnoutPlan, segment: number): [number, number][] {
+    const data = graph.trackCurveManager.getTrackSegmentWithJoints(segment)!;
+    const path = new SegmentPath(data.curve, data.elevation);
+    const out: [number, number][] = [];
+    for (let s = 0.3; s < p.claims.get(segment)!.rails; s += 0.1) {
+        const c = path.at(s);
+        for (const d of [GAUGE / 2 - 0.02, 0.02 - GAUGE / 2]) {
+            out.push([c.x - c.hy * d, c.y + c.hx * d]);
+        }
+    }
+    return out;
 }
 
 describe('a simple turnout', () => {
@@ -249,12 +291,14 @@ describe('a simple turnout', () => {
         const lengths = p.sleepers.map(s =>
             Math.hypot(s.from.x - s.to.x, s.from.y - s.to.y)
         );
-        expect(lengths[0]!).toBeCloseTo(2, 2);
+        expect(lengths[0]!).toBeCloseTo(sleeperLength(GAUGE), 2);
         for (let i = 1; i < lengths.length; i++) {
             expect(lengths[i]!).toBeGreaterThanOrEqual(lengths[i - 1]! - 1e-9);
         }
-        expect(Math.max(...lengths)).toBeGreaterThan(3.8);
-        expect(Math.max(...lengths)).toBeLessThan(4.13);
+        // Two of the tracks' own, and the least gap between those.
+        const most = 2 * sleeperLength(GAUGE) + 0.12;
+        expect(Math.max(...lengths)).toBeGreaterThan(most - 0.3);
+        expect(Math.max(...lengths)).toBeLessThan(most + 0.01);
         const claims = segments.map(n => p.claims.get(n)!.sleepers);
         expect(claims[0]).toBe(claims[1]!);
         expect(claims[0]!).toBeGreaterThan(p.claims.get(segments[0]!)!.rails);
@@ -331,6 +375,95 @@ describe('other kinds of turnout', () => {
             );
         });
     });
+
+    it.each([0.001, -0.001, 0.05, -0.05, 2])(
+        'plans a branch that leaves %d° off the joint’s heading',
+        degrees => {
+            const turn = (degrees * Math.PI) / 180;
+            const { end, controls } = arc(-150, 50);
+            const rotate = (p: Point) => ({
+                x: p.x * Math.cos(turn) - p.y * Math.sin(turn),
+                y: p.x * Math.sin(turn) + p.y * Math.cos(turn),
+            });
+            const path = new SegmentPath(
+                new BCurve([
+                    { x: 0, y: 0 },
+                    ...controls.map(rotate),
+                    rotate(end),
+                ]),
+                { from: 0, to: 0 }
+            );
+            const straight = new SegmentPath(
+                new BCurve([
+                    { x: 0, y: 0 },
+                    { x: 30, y: 0 },
+                    { x: 60, y: 0 },
+                ]),
+                { from: 0, to: 0 }
+            );
+            const p = planTurnout(
+                [straight, path].map((path, segment) => ({
+                    segment,
+                    path,
+                    gauge: GAUGE,
+                    slab: false,
+                    limit: path.length,
+                }))
+            );
+            expect(p).not.toBeNull();
+            expect(p!.rails.length).toBe(12);
+        }
+    );
+
+    it('gives up on branches that cross each other past the joint', () => {
+        // Off to the right by 3°, then curving left across the straight.
+        const turn = Math.PI / 60;
+        const heading = { x: Math.cos(turn), y: Math.sin(turn) };
+        const at = joint({ x: 0, y: 0 });
+        lay(at, null, 60);
+        const far = joint({ x: 59, y: -8 }, { x: 0.95, y: -0.3 });
+        expect(
+            graph.connectJoints(
+                at,
+                far,
+                [{ x: 30 * heading.x, y: 30 * heading.y }],
+                GAUGE
+            )
+        ).toBe(true);
+        expect(plan(at)).toBeNull();
+    });
+
+    it.each([
+        [200, null, -600],
+        [null, -200, -600],
+        [150, 300, -150],
+        [600, null, -150],
+        [100, 200, 400],
+        [150, null, -150],
+    ] as (number | null)[][])(
+        'keeps the rails of a three-way (%p, %p, %p) clear of each other',
+        (...radii: (number | null)[]) => {
+            const p = plan(toe(...radii).at)!;
+            for (const rail of p.rails) {
+                for (const r of rail.rows.slice(1, -1)) {
+                    for (const part of [0.2, 0.5, 0.8]) {
+                        const across = r.width * part;
+                        const others = p.rails.filter(other => other !== rail);
+                        expect(
+                            insideAny(
+                                others,
+                                r.x + r.fx * across,
+                                r.y + r.fy * across
+                            )
+                        ).toBe(false);
+                    }
+                }
+            }
+            const main = toBranch(p, p.route);
+            for (const [x, y] of main)
+                expect(insideAny(p.rails, x, y)).toBe(false);
+        }
+    );
 
     it('fits both ends of a crossover, without sharing a rail', () => {
         const a = joint({ x: 0, y: 0 });

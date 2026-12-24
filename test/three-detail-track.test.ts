@@ -2,6 +2,7 @@ import { BCurve } from '@ue-too/curve';
 import { describe, expect, it } from 'bun:test';
 import type { BufferGeometry } from 'three';
 
+import { ballastHalfWidthForGauge } from '../src/shared/track-dimensions.js';
 import { sleeperLength } from '../src/three/detail/dims.js';
 import { SegmentPath, samplePath } from '../src/three/detail/segment-path.js';
 import {
@@ -168,7 +169,7 @@ describe('plain detailed track', () => {
         const g = mesh.build();
         const vs = vertices(g);
         expect(span(vs.map(v => v[0]))).toBeCloseTo(0.24, 6);
-        expect(span(vs.map(v => v[1]))).toBeCloseTo(2, 6);
+        expect(span(vs.map(v => v[1]))).toBeCloseTo(sleeperLength(1.067), 5);
         expect(Math.max(...vs.map(v => v[2]))).toBeCloseTo(0.05, 6);
         expectWoundOutward(g);
     });
@@ -196,9 +197,12 @@ describe('plain detailed track', () => {
         expect(span(ys)).toBeCloseTo(1.435 + 0.065 + 0.36, 6);
     });
 
-    it('takes the sleeper length from the gauge', () => {
-        expect(sleeperLength(1.067)).toBeCloseTo(2, 9);
-        expect(sleeperLength(1.435)).toBeCloseTo(2.4, 9);
-        expect(sleeperLength(3)).toBeGreaterThan(3.127);
+    it('keeps the sleepers on the ballast top, and past the rails', () => {
+        for (const gauge of [0.6, 0.762, 1, 1.067, 1.435, 1.676, 3]) {
+            const half = sleeperLength(gauge) / 2;
+            expect(half).toBeLessThan(ballastHalfWidthForGauge(gauge));
+            // The outer edge of the rail's foot.
+            expect(half).toBeGreaterThan(gauge / 2 + 0.096);
+        }
     });
 });

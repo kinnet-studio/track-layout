@@ -1,3 +1,5 @@
+import { ballastHalfWidthForGauge } from '../../shared/track-dimensions.js';
+
 /**
  * The detailed track's sizes, in metres. Heights are above the layout's
  * height, which is the top of the ballast.
@@ -59,11 +61,14 @@ export const FROG = {
     flareSpread: 0.05,
 };
 
+/** How far a sleeper's ends stay inside the ballast's top edges. */
+const SLEEPER_INSET = 0.03;
+
 /**
- * A sleeper's length for a gauge: 2.0 m at 1067 mm and 2.4 m at 1435 mm, and
- * in proportion between and beyond, but always past the rails' feet.
+ * A sleeper's length for a gauge: as long as the ballast top carries, 1.44 m at
+ * 1067 mm and 1.85 m at 1435 mm. Real ones are longer, but the ballast here is
+ * as wide as the 2D board draws it, and their ends would hang over its sides.
  */
 export function sleeperLength(gauge: number): number {
-    const length = 2 + ((gauge - 1.067) * 0.4) / (1.435 - 1.067);
-    return Math.max(length, gauge + 2 * RAIL.foot + 0.1);
+    return 2 * (ballastHalfWidthForGauge(gauge) - SLEEPER_INSET);
 }

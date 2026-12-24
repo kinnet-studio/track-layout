@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { Box3, Vector3 } from 'three';
 
+import { readTurnout } from '../src/three/detail/turnout.js';
 import type { SegmentBatch } from '../src/three/segment-batch.js';
 import { TrackScene } from '../src/three/track-scene.js';
 import { TrackGraph } from '../src/tracks/track.js';
@@ -208,10 +209,9 @@ describe('TrackScene.updateDetail', () => {
         settle(camera(20));
         const turnout = drawn();
         // The approach's two stretches, the turnout, and the rest of each
-        // branch: 60 m in two stretches, and a little over 60 m in three. The
-        // long sleepers reach past the first of the three.
+        // branch: 60 m in two stretches, and a little over 60 m in three.
         expect(turnout.rails).toHaveLength(2 + 1 + 2 + 3);
-        expect(turnout.sleepers).toHaveLength(2 + 1 + 2 + 2);
+        expect(turnout.sleepers).toHaveLength(2 + 1 + 2 + 3);
         // No rail is drawn twice: one main and one diverging pair remain.
         const starts = turnout.rails
             .map(p => Number(p.split(' ')[0]))
@@ -229,6 +229,41 @@ describe('TrackScene.updateDetail', () => {
         expect(settle(camera(50))).toBe(1);
         now.mockRestore();
         expect(drawn().rails).toHaveLength(2 + 1 + 2 + 3);
+    });
+
+    it('counts a turnout’s long sleepers as not built yet', () => {
+        // A flat branch: the sleepers run on well past the rails.
+        const toe = joint(0);
+        connect(toe, joint(400));
+        connect(toe, joint(400, 60));
+        const plan = readTurnout(graph, toe, 'tangent')!;
+        const ends = plan.sleepers.map(s => new Vector3(s.to.x, s.to.y, s.z));
+        const last = Math.max(...ends.map(p => p.x));
+        const rails = Math.max(
+            ...plan.rails.flatMap(r => r.rows.map(row => row.x))
+        );
+        expect(last).toBeGreaterThan(rails + 3.5);
+        // Make every update stop after one piece of work.
+        let clock = 0;
+        const now = spyOn(performance, 'now').mockImplementation(
+            () => (clock += 1000)
+        );
+        const at = camera(last + 60, 0, 1);
+        const nearest = Math.min(...ends.map(p => p.distanceTo(at)));
+        let unbuilt = 0;
+        let more = true;
+        while (more) {
+            more = scene.updateDetail(at);
+            const built = drawn().sleepers.some(
+                p => Number(p.split(' ')[0]) < 1
+            );
+            if (built) continue;
+            expect(radius()).toBeLessThanOrEqual(nearest);
+            unbuilt++;
+        }
+        now.mockRestore();
+        expect(unbuilt).toBeGreaterThan(2);
+        expect(radius()).toBe(150);
     });
 
     it('draws plain rails to the joint where the turnout cannot be built', () => {

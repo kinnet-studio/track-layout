@@ -96,6 +96,13 @@ const MIN_BETWEEN_FROGS = 0.5;
 const GUARD_ROOM = 0.05;
 /** Rows are at most this far apart where a rail's shape changes (m). */
 const ROW_STEP = 0.4;
+/**
+ * How far a face is carried on straight before the joint (m), for a branch
+ * that leaves at a slight angle to its neighbours.
+ */
+const BEFORE_JOINT = 0.25;
+/** How far a branch may stray across its neighbour near the joint (m). */
+const MAX_STRAY = 0.005;
 
 const LEFT = 1;
 const RIGHT = -1;
@@ -118,7 +125,8 @@ class Face {
 
     /**
      * Where this face passes abreast of `p`: its distance to the left of `p`
-     * (negative to the right), and the station there. Null past its ends.
+     * (negative to the right), and the station there. Null past its ends,
+     * bar the little before the joint.
      */
     abreast(p: PathPoint): { left: number; s: number } | null {
         const points = this._points;
@@ -134,10 +142,20 @@ class Face {
         while (i < points.length - 2 && ahead(i + 1) < 0) i++;
         const a = ahead(i);
         const b = ahead(i + 1);
-        if (a > 1e-6 || b < -1e-6 || b - a < 1e-9) return null;
+        const back = i === 0 ? BEFORE_JOINT : 1e-6;
+        if (a > back || b < -1e-6 || b - a < 1e-9) return null;
         const u = -a / (b - a);
         const from = points[i]!;
         const to = points[i + 1]!;
+        if (u < 0) {
+            const q = this._offset(from);
+            return {
+                left:
+                    (q.x + a * q.hx - p.x) * -p.hy +
+                    (q.y + a * q.hy - p.y) * p.hx,
+                s: 0,
+            };
+        }
         const q = this.at(from.s + (to.s - from.s) * u);
         return {
             left: (q.x - p.x) * -p.hy + (q.y - p.y) * p.hx,
@@ -209,7 +227,13 @@ function row(
 const bend = (u: number) => (2 - 3 * u + u ** 3) / 2;
 
 /** One frog, as seen along one of its two rails. */
-type Crossing = { throat: number; nose: number; wingEnd: number };
+type Crossing = {
+    throat: number;
+    nose: number;
+    wingEnd: number;
+    /** How far the wing rail beside this rail flares out at its end. */
+    spread: number;
+};
 type Frog = {
     i: number;
     j: number;
@@ -219,9 +243,9 @@ type Frog = {
 };
 
 /** The distance a wing or guard rail's end flares out at `s`. */
-function flare(s: number, end: number): number {
+function flare(s: number, end: number, spread = FROG.flareSpread): number {
     const u = 1 - Math.abs(end - s) / FROG.flare;
-    return u > 0 ? u * FROG.flareSpread : 0;
+    return u > 0 ? u * spread : 0;
 }
 
 /**
@@ -276,6 +300,18 @@ export function planTurnout(
         }
     }
 
+    for (const { i, j, right: onRight, left: onLeft } of frogs) {
+        for (const [face, c] of [
+            [right[i]!, onRight],
+            [left[j]!, onLeft],
+        ] as const) {
+            const others = [...left, ...right].filter(
+                f => f !== right[i] && f !== left[j]
+            );
+            if (!fitWing(face, others, c)) return null;
+        }
+    }
+
     const route = straightest(ordered);
     const rails: PlannedRail[] = [];
     const claims = ordered.map((_, b) =>
@@ -290,8 +326,11 @@ export function planTurnout(
     );
     if (claims.some((claim, b) => claim > ends[b]!)) return null;
 
-    for (let b = 0; b < n; b++) {
-        for (const hand of [LEFT, RIGHT] as const) {
+    // From the outside in: an open blade has to clear the one outside it.
+    const standsOff = new Map<Face, (s: number) => number>();
+    for (const hand of [LEFT, RIGHT] as const) {
+        for (let k = 0; k < n; k++) {
+            const b = hand === LEFT ? k : n - 1 - k;
             const built = buildRail(b, hand);
             if (built === null) return null;
             rails.push(...built);
@@ -321,33 +360,53 @@ export function planTurnout(
                 const v = room(s);
                 return v === null ? null : -v;
             };
+            // How far the rail outside stands off towards this one there.
+            const pushed = (s: number) => {
+                const at = outer!.abreast(face.at(s));
+                return at === null ? 0 : (standsOff.get(outer!)?.(at.s) ?? 0);
+            };
             const tip = falls(widens, -BLADE.tip, 0, claims[b]!);
             const heel =
                 tip === null
                     ? null
-                    : falls(widens, -BLADE.heel, tip, claims[b]!);
+                    : falls(
+                          s => {
+                              const v = room(s);
+                              if (v === null) return null;
+                              const spare = v - pushed(s) - RAIL.head;
+                              return Math.max(BLADE.heel - v, -spare);
+                          },
+                          0,
+                          tip,
+                          claims[b]!
+                      );
             if (tip === null || heel === null) return null;
             // The wheels on the open route pass between this blade and the
             // rail outside it only if the route lies on that rail's side.
             const open = hand === LEFT ? b > route : b < route;
+            const widthAt = (s: number) =>
+                Math.min(RAIL.head, (room(s) ?? RAIL.head) + LAP);
+            const off = (s: number) => {
+                if (!open || s >= heel) return 0;
+                const u = Math.max(0, (s - tip) / (heel - tip));
+                return Math.max(
+                    BLADE.throw * bend(u),
+                    pushed(s) + widthAt(s) - (room(s) ?? RAIL.head)
+                );
+            };
+            standsOff.set(face, off);
             out.push({
                 kind: 'blade',
                 segment,
                 caps: { start: true },
                 open,
                 rows: stations(tip, heel).map(s => {
-                    const width = Math.min(
-                        RAIL.head,
-                        (room(s) ?? RAIL.head) + LAP
-                    );
+                    const width = widthAt(s);
                     const planed = 1 - (width - BLADE.tip) / 0.04;
-                    const off = open
-                        ? BLADE.throw * bend((s - tip) / (heel - tip))
-                        : 0;
                     return row(
                         face.at(s),
                         hand,
-                        -hand * off,
+                        -hand * off(s),
                         width,
                         BLADE.drop * Math.max(0, planed)
                     );
@@ -399,7 +458,9 @@ export function planTurnout(
                         row(
                             other.at(s),
                             hand,
-                            hand * (FLANGEWAY + flare(s, there.wingEnd))
+                            hand *
+                                (FLANGEWAY +
+                                    flare(s, there.wingEnd, there.spread))
                         )
                     ),
                 ],
@@ -454,9 +515,20 @@ export function planTurnout(
         return out;
     }
 
-    /** Whether no other rail stands where a guard rail beside `face` would. */
+    /** Whether nothing else stands where a guard rail beside `face` would. */
     function guardFits(face: Face, inward: Hand, s: number): boolean {
         const p = face.at(s);
+        // A frog's wing rail guides the wheels there already.
+        for (const { i, j, right: onRight, left: onLeft } of frogs) {
+            const c =
+                face === right[i] ? onRight : face === left[j] ? onLeft : null;
+            if (
+                c !== null &&
+                s > c.throat - GUARD_ROOM &&
+                s < c.wingEnd + GUARD_ROOM
+            )
+                return false;
+        }
         const near = FLANGEWAY - GUARD_ROOM;
         const far = FLANGEWAY + FROG.flareSpread + RAIL.head + GUARD_ROOM;
         return [...left, ...right].every(other => {
@@ -479,7 +551,7 @@ export function planTurnout(
                 const p = row(
                     face.at(s),
                     hand,
-                    hand * (FLANGEWAY + flare(s, c.wingEnd))
+                    hand * (FLANGEWAY + flare(s, c.wingEnd, c.spread))
                 );
                 return [p.x, p.y, p.z + up];
             });
@@ -561,13 +633,46 @@ function crossing(
         Math.min(end, nose + WING_MAX)
     );
     const wingEnd = Math.max(nose + FROG.wing, spread ?? nose + WING_MAX);
-    return wingEnd > end ? null : { throat, nose, wingEnd };
+    return wingEnd > end
+        ? null
+        : { throat, nose, wingEnd, spread: FROG.flareSpread };
+}
+
+/**
+ * Shorten the wing rail beside `face` to end before it stands in the way of
+ * `others`, without its flare where even that is too wide. False if it can't
+ * reach the frog's nose.
+ */
+function fitWing(face: Face, others: readonly Face[], c: Crossing): boolean {
+    const inward = face.hand === LEFT ? RIGHT : LEFT;
+    const fits = (s: number, end: number, spread: number) => {
+        const p = face.at(s);
+        const far = FLANGEWAY + flare(s, end, spread) + RAIL.head;
+        return others.every(other => {
+            const found = other.abreast(p);
+            if (found === null) return true;
+            const away = found.left * inward;
+            // Wheels run along the other rail's near side, or its head is there.
+            const keep = other.hand === inward ? FLANGEWAY : RAIL.head;
+            return away < 0 || away > far + keep;
+        });
+    };
+    for (const spread of [c.spread, 0]) {
+        for (let end = c.wingEnd; end >= c.nose; end -= 0.1) {
+            const along = stations(c.throat, end, 0.2);
+            if (!along.every(s => fits(s, end, spread))) continue;
+            c.wingEnd = end;
+            c.spread = spread;
+            return true;
+        }
+    }
+    return false;
 }
 
 /**
  * The branches sorted left to right, and how far they need following: until
- * each has sleepers of its own. Null if they don't leave the joint together
- * or never part by a gauge.
+ * each has sleepers of its own. Null if they don't leave the joint together,
+ * cross each other on the way or never part by a gauge.
  */
 function leftToRight(
     given: readonly TurnoutBranch[],
@@ -583,6 +688,7 @@ function leftToRight(
     const limit = Math.min(MAX_REACH, ...given.map(b => b.limit));
     let reach = 0;
     let sorted: { branch: TurnoutBranch; left: number }[] = [];
+    const seen: Map<TurnoutBranch, number>[] = [];
     let apart = 0;
     while (reach < limit && apart < length + SLEEPER_GAP) {
         reach = Math.min(limit, reach + 1);
@@ -597,11 +703,22 @@ function leftToRight(
                 };
             })
             .sort((a, b) => b.left - a.left);
+        seen.push(new Map(sorted.map(b => [b.branch, b.left])));
         apart = Math.min(
             ...sorted.slice(1).map((b, i) => sorted[i]!.left - b.left)
         );
     }
     if (apart < gauge) return null;
+    const crosses = seen.some(left =>
+        sorted
+            .slice(1)
+            .some(
+                (b, i) =>
+                    left.get(b.branch)! - left.get(sorted[i]!.branch)! >
+                    MAX_STRAY
+            )
+    );
+    if (crosses) return null;
     return {
         ordered: sorted.map(b => b.branch),
         // The last frog's wing and guard rails may run past this.

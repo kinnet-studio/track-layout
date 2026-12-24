@@ -424,7 +424,7 @@ needs the optional peer `three`, `>=0.186.1 <0.188`, and imports nothing from Pi
       `leaveOrbit()` comes back to the newest `setTopDown` view. Left drag or one finger rotates, right drag, Shift+drag or two
       fingers pan, and the wheel or a pinch zooms. The camera stays at most
       85° from straight down. A see-through ground plane with a 100 m grid
-      lies at 0 m around the layout while orbiting.
+      lies 2 cm under 0 m around the layout while orbiting.
     - **Detail in orbit.** Within 150 m of the orbit camera the track is drawn
       in detail: rails with a head, web and foot, sleepers that stand up from
       the ballast, and turnouts with tapered blades, a frog, wing rails,

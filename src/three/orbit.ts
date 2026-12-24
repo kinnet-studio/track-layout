@@ -164,8 +164,8 @@ void main() {
 `;
 
 /**
- * The ground plane at 0 m, hidden until `fitGround` places it and the view
- * shows it. See-through, it writes no depth and takes no polygon offset, so
+ * The ground plane, `GROUND_SINK` under 0 m, hidden until `fitGround` places it
+ * and the view shows it. See-through, it writes no depth and takes no polygon offset, so
  * the track's offsets (−1…−5) win at 0 m. It draws after the transparent
  * sleeper decals, so track below 0 m is tinted whole. The grid is drawn in
  * its fragment shader rather than as lines: lines take no polygon offset and
