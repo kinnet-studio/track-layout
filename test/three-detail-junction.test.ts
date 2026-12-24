@@ -1,8 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 
+import { sleeperLength } from '../src/three/detail/dims.js';
+import {
+    type JunctionPlan,
+    planJunction,
+} from '../src/three/detail/junction-plan.js';
 import { type Junction, Junctions } from '../src/three/detail/junctions.js';
 import { TrackPaths } from '../src/three/detail/track-paths.js';
+import type { PlannedRail } from '../src/three/detail/turnout.js';
 import { TrackGraph } from '../src/tracks/track.js';
+import { along, blocked, breaks } from './junction-check.js';
 import {
     Layer,
     layCurvedDiamond,
@@ -282,3 +289,216 @@ describe('Junctions', () => {
         ]);
     });
 });
+
+/** A layout with one junction, and what its plan has to manage. */
+type Case = {
+    name: string;
+    gauge?: number;
+    /** Lays it, and says which segments the blades lie for. */
+    lay: (layer: Layer) => { routes: number[]; slips?: number[] };
+    blades?: number;
+    open?: number;
+    /** The inner rails of its two slips nearly coincide, and overlap. */
+    overlaps?: boolean;
+    /** The longest break in a running face (m). */
+    gap: number;
+    /** Wing, guard and check rails. */
+    guides?: [number, number, number];
+};
+
+/** The break in a rail at a frog of this angle. */
+const gapAt = (angle: number) => (0.045 + 0.012) / Math.sin(angle) + 0.1;
+
+const diamond = (angle: number, extra: Partial<Case> = {}): Case => ({
+    name: `a diamond at ${((angle * 180) / Math.PI).toFixed(1)}°`,
+    lay: layer => ({ routes: layDiamond(layer, angle) }),
+    blades: 0,
+    gap: gapAt(angle),
+    ...extra,
+});
+const slip = (
+    n: number,
+    radius: number,
+    slips: readonly (0 | 1)[] = [0, 1],
+    extra: Partial<Case> = {}
+): Case => ({
+    name: `a ${slips.length === 2 ? 'double' : 'single'} slip, 1 in ${n}, R${radius}${extra.gauge ? ' at 1435 mm' : ''}`,
+    lay: layer => {
+        const laid = laySlip(layer, n, radius, slips);
+        return { routes: [...laid.a, ...laid.b], slips: laid.slips };
+    },
+    blades: 4 * slips.length,
+    open: 2 * slips.length,
+    gap: gapAt(1 / n),
+    ...extra,
+});
+
+const CASES: Case[] = [
+    diamond(1 / 6, { guides: [4, 4, 2] }),
+    diamond(1 / 8, { guides: [4, 4, 2] }),
+    diamond(1 / 12, { guides: [4, 4, 2] }),
+    diamond(0.4),
+    diamond(0.61),
+    diamond(1.05),
+    diamond(Math.PI / 2),
+    {
+        name: 'a curved diamond',
+        lay: layer => ({ routes: layCurvedDiamond(layer, 0.2, 150) }),
+        gap: gapAt(0.15),
+    },
+    slip(6, 70),
+    slip(8, 112),
+    slip(8, 112, [0]),
+    slip(8, 112, [1]),
+    slip(10, 200),
+    slip(9, 190, [0, 1], { gauge: 1.435 }),
+    slip(9, 190, [0], { gauge: 1.435 }),
+    // No room for the slip's blades to open: its joints are outside the frogs.
+    slip(8, 200, [0, 1], { open: 0, blades: undefined, gap: 1.2 }),
+    slip(6, 150, [0, 1], {
+        open: 0,
+        blades: undefined,
+        gap: 1.2,
+        overlaps: true,
+    }),
+    slip(8, 200, [0], { open: 0, blades: undefined, gap: 1.2 }),
+    {
+        name: 'a scissors crossover',
+        lay: layer => {
+            const { mains, crossovers } = layScissors(layer, 4, 8, 200);
+            return { routes: [...mains, ...crossovers] };
+        },
+        blades: 8,
+        open: 4,
+        gap: gapAt(0.1),
+    },
+];
+
+type Planned = {
+    plan: JunctionPlan;
+    paths: TrackPaths;
+    routes: number[];
+    slips: number[];
+};
+
+function planned(
+    { lay, gauge = 1.067 }: Case,
+    options: ConstructorParameters<typeof Layer>[1] = {}
+): Planned {
+    const { routes, slips = [] } = lay(new Layer(graph, { gauge, ...options }));
+    const paths = new TrackPaths(graph);
+    const finder = new Junctions(graph, paths);
+    const found = [...finder.at(routes[1]!)];
+    expect(found).toHaveLength(1);
+    const plan = planJunction(found[0]!, finder, paths, graph);
+    expect(plan).not.toBeNull();
+    const has = (n: number) => plan!.claims.has(n);
+    return { plan: plan!, paths, routes: routes.filter(has), slips };
+}
+
+const ofKind = (plan: JunctionPlan, kind: PlannedRail['kind']) =>
+    plan.rails.filter(r => r.kind === kind);
+
+describe('planJunction cuts the rails of', () => {
+    for (const example of CASES) {
+        const { name, gauge = 1.067, blades, open = 0, gap } = example;
+
+        it(`${name}, clear of every wheel`, () => {
+            const { plan, paths, routes, slips } = planned(example);
+            // Blades with no room to open lie closed, on the straight routes.
+            const closed = (r: PlannedRail) =>
+                open === 0 && r.kind === 'blade' && slips.includes(r.segment);
+            for (const n of routes) {
+                expect(blocked(plan, paths, n, gauge, closed)).toEqual([]);
+            }
+            for (const n of slips) {
+                const lie = (r: PlannedRail) =>
+                    r.kind === 'blade' ||
+                    (example.overlaps === true && slips.includes(r.segment));
+                expect(blocked(plan, paths, n, gauge, lie)).toEqual([]);
+            }
+        });
+
+        it(`${name}, with no more missing than its frogs need`, () => {
+            const { plan, paths, routes } = planned(example);
+            for (const n of routes) {
+                const longest = breaks(plan, paths, n, gauge).filter(
+                    b => b.length > gap
+                );
+                expect(longest).toEqual([]);
+            }
+        });
+
+        it(`${name}, with ${blades ?? 'its'} blades, ${open} of them open`, () => {
+            const { plan, slips } = planned(example);
+            const found = ofKind(plan, 'blade');
+            // A frog in the middle of a blade leaves two bits of it.
+            if (blades !== undefined) expect(found).toHaveLength(blades);
+            const stand = found.filter(r => r.open);
+            expect(stand).toHaveLength(open);
+            if (slips.length > 0) {
+                for (const { segment } of stand)
+                    expect(slips).toContain(segment);
+            }
+            if (blades === undefined) return;
+            for (const { rows, caps } of found) {
+                const tip = caps.start ? rows[0]! : rows[rows.length - 1]!;
+                expect(tip.width).toBeCloseTo(0.006, 2);
+            }
+        });
+    }
+
+    it('the same slip, whichever way it is laid and turned', () => {
+        const example = slip(8, 112);
+        const straight = planned(example).plan;
+        graph = new TrackGraph();
+        const other = planned(example, { backwards: true, turn: 2.2 }).plan;
+        const key = ({ kind, open, rows }: PlannedRail) => {
+            const [p, q] = [rows[0]!, rows[rows.length - 1]!];
+            const length = Math.hypot(p.x - q.x, p.y - q.y);
+            return `${kind} ${open ?? ''} ${length.toFixed(2)}`;
+        };
+        const keys = (plan: JunctionPlan) => plan.rails.map(key).sort();
+        expect(keys(other)).toEqual(keys(straight));
+    });
+
+    it('a crossing with a joint near its middle or at a frog', () => {
+        for (const at of [0.2, 8.4, 8.55]) {
+            graph = new TrackGraph();
+            const example = diamond(1 / 8);
+            const laid = planned({
+                ...example,
+                lay: layer => {
+                    const angle = 1 / 8;
+                    const [x, y] = [Math.cos(angle), -Math.sin(angle)];
+                    const main = layer.segment([-40, 0], 0, [40, 0], 0);
+                    const first = layer.segment(
+                        [-40 * x, -40 * y],
+                        -angle,
+                        [at * x, at * y],
+                        -angle
+                    );
+                    const second = layer.segment(
+                        [at * x, at * y],
+                        -angle,
+                        [40 * x, 40 * y],
+                        -angle
+                    );
+                    return { routes: [main, first, second] };
+                },
+            });
+            for (const n of laid.routes) {
+                expect(blocked(laid.plan, laid.paths, n, 1.067)).toEqual([]);
+                const worst = Math.max(
+                    0,
+                    ...breaks(laid.plan, laid.paths, n, 1.067).map(
+                        b => b.length
+                    )
+                );
+                expect(worst).toBeLessThan(gapAt(1 / 8));
+            }
+        }
+    });
+});
+void along;
+void sleeperLength;
