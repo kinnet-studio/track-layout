@@ -745,7 +745,7 @@ export function readTurnout(
         if (data === null) return null;
         const path = new SegmentPath(
             data.curve,
-            data.elevation,
+            graph.getSegmentHeights(segment)!,
             data.t0Joint !== joint
         );
         branches.push({

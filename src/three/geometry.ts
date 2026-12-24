@@ -2,8 +2,11 @@ import type { BCurve, Point } from '@ue-too/curve';
 import { BufferGeometry, Float32BufferAttribute } from 'three';
 
 import { ballastHalfWidthForGauge } from '../shared/track-dimensions.js';
+import {
+    HeightProfile,
+    type SegmentHeights,
+} from '../tracks/height-profile.js';
 import type { TrackSegmentWithElevation, TrackStyle } from '../tracks/types.js';
-import { getElevationAtT } from '../tracks/utils.js';
 
 /** The most a sampled chord may stray from the curve, in metres (0.2 px at 10 px/m). */
 export const MAX_CHORD_ERROR = 0.02;
@@ -31,8 +34,7 @@ export const WIRE_SIZE = 0.04;
 export type SegmentShape = {
     curve: BCurve;
     gauge: number;
-    /** Heights (m) at t = 0 and t = 1; linear in the curve's parameter t. */
-    elevation: { from: number; to: number };
+    elevation: SegmentHeights;
     trackStyle: TrackStyle;
     bed: boolean;
     /** Total bed width (m); `DEFAULT_BED_WIDTH` when unset. */
@@ -42,14 +44,18 @@ export type SegmentShape = {
     catenarySide: 1 | -1;
 };
 
-/** Read a segment's shape, filling the style defaults the 2D renderer uses. */
+/**
+ * Read a segment's shape, filling the style defaults the 2D renderer uses.
+ * Without `elevation`, its heights and slopes, it is straight from end to end.
+ */
 export function segmentShapeOf(
-    segment: TrackSegmentWithElevation
+    segment: TrackSegmentWithElevation,
+    elevation: SegmentHeights = segment.elevation
 ): SegmentShape {
     return {
         curve: segment.curve,
         gauge: segment.gauge,
-        elevation: segment.elevation,
+        elevation,
         trackStyle: segment.trackStyle ?? 'ballasted',
         bed: segment.bed ?? false,
         bedWidth: segment.bedWidth,
@@ -114,24 +120,35 @@ function distanceToChord(p: Point3, a: Point3, b: Point3): number {
 const CHECKS = [1 / 8, 2 / 8, 3 / 8, 4 / 8, 5 / 8, 6 / 8, 7 / 8];
 const MAX_DEPTH = 14;
 
+/** The height at the curve's parameter t. */
+function heightsAlong(
+    curve: BCurve,
+    heights: SegmentHeights
+): (t: number) => number {
+    const { from, to } = heights;
+    // Level track is level all along, and distances take a while.
+    if (from === to) return () => from;
+    const profile = new HeightProfile(curve.fullLength, heights);
+    return t =>
+        t <= 0 ? from : t >= 1 ? to : profile.heightAt(curve.lengthAtT(t));
+}
+
 /**
  * Sample a curve so every chord stays within `MAX_CHORD_ERROR` of it, with
  * steps sized from the curve itself (a straight needs only its ends). The
- * list includes t = 0 and t = 1 exactly. `from` and `to` are the heights at
- * t = 0 and t = 1; `z` follows `getElevationAtT`.
+ * list includes t = 0 and t = 1 exactly.
  */
 export function sampleSegment(
     curve: BCurve,
-    from: number,
-    to: number
+    heights: SegmentHeights
 ): SegmentSample[] {
     const ts: number[] = [0];
-    const elevation = { elevation: { from, to } };
-    // The curve's position and its height at t. Height is linear in t, not in
-    // position, so the chord error is measured in 3D.
+    const heightAt = heightsAlong(curve, heights);
+    // The track bends upwards and downwards too, so the chord error is
+    // measured in 3D.
     const at = (t: number): Point3 => {
         const p = curve.get(t);
-        return { x: p.x, y: p.y, z: getElevationAtT(t, elevation) };
+        return { x: p.x, y: p.y, z: heightAt(t) };
     };
     const walk = (
         t0: number,
@@ -164,7 +181,7 @@ export function sampleSegment(
         return {
             x: p.x,
             y: -p.y,
-            z: getElevationAtT(t, elevation),
+            z: heightAt(t),
             t,
             normal: { x: -tan.y, y: -tan.x },
         };
@@ -403,6 +420,8 @@ function buildCatenary(shape: SegmentShape, samples: SegmentSample[]) {
         ? Math.max(ballastHw, (shape.bedWidth ?? DEFAULT_BED_WIDTH) / 2)
         : ballastHw;
 
+    const heightAt = heightsAlong(curve, shape.elevation);
+
     // Masts: the 2D rule, at arc-length fractions i / count, ends included.
     const count = Math.max(1, Math.floor(curve.fullLength / MAST_SPACING));
     const half = MAST_SIZE / 2;
@@ -427,7 +446,7 @@ function buildCatenary(shape: SegmentShape, samples: SegmentSample[]) {
         const ty = -tan.y;
         const sx = -tan.y;
         const sy = -tan.x;
-        const base = getElevationAtT(t, shape);
+        const base = heightAt(t);
         const cx = p.x + sx * offset * shape.catenarySide;
         const cy = -p.y + sy * offset * shape.catenarySide;
         addBox(mesh, cx, cy, tx, ty, half, base, base + MAST_HEIGHT);
@@ -535,11 +554,7 @@ export function buildSegmentGeometries(shape: SegmentShape): {
     bed: BufferGeometry | null;
     catenary: BufferGeometry | null;
 } {
-    const samples = sampleSegment(
-        shape.curve,
-        shape.elevation.from,
-        shape.elevation.to
-    );
+    const samples = sampleSegment(shape.curve, shape.elevation);
     const along = arcLengths(shape.curve, samples);
     const hw = ballastHalfWidthForGauge(shape.gauge);
 

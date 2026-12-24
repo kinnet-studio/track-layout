@@ -12,6 +12,7 @@ import {
     sameDirection,
 } from '@ue-too/math';
 
+import type { SegmentHeights } from './height-profile.js';
 import { isValidHeight, roundHeight } from './heights.js';
 import {
     type SegmentStyle,
@@ -1413,6 +1414,61 @@ export class TrackGraph {
         }
         this._drawDataDirty = true;
         return null;
+    }
+
+    /**
+     * A segment's heights at its ends, and the slopes it shares there with the
+     * track it joins, for a `HeightProfile`. At a joint every segment has the
+     * same slope: none where one of them is level, or where they rise to
+     * different sides of it, and otherwise that of the gentlest. An end that
+     * joins nothing has no slope of its own. Null if there is no such segment.
+     *
+     * The slopes follow the segments at both joints. While an edit notifies
+     * its listeners not all of them may be there yet.
+     */
+    getSegmentHeights(segmentNumber: number): SegmentHeights | null {
+        const segment =
+            this._trackCurveManager.getTrackSegmentWithJoints(segmentNumber);
+        if (segment === null) return null;
+        const { t0Joint, t1Joint } = segment;
+        const { from, to } = segment.elevation;
+        const start = this._slopeAwayFrom(t0Joint, t1Joint);
+        const end = this._slopeAwayFrom(t1Joint, t0Joint);
+        return {
+            from,
+            to,
+            ...(start !== null && { startSlope: start }),
+            ...(end !== null && { endSlope: 0 - end }),
+        };
+    }
+
+    /**
+     * The rise per metre at a joint, of all the track there, on the way out
+     * towards the joint `far`. Null if fewer than two segments are there.
+     */
+    private _slopeAwayFrom(joint: number, far: number): number | null {
+        const at = this._jointManager.getJoint(joint);
+        if (at === null) return null;
+        // Along the joint's tangent.
+        let slope: number | null = null;
+        let count = 0;
+        for (const [other, number] of at.connections) {
+            const segment =
+                this._trackCurveManager.getTrackSegmentWithJoints(number);
+            // While a layout loads, its joints are there before its segments.
+            if (segment === null) continue;
+            const { curve, elevation, t0Joint } = segment;
+            const ahead = at.direction.tangent.has(other);
+            const rise = elevation.to - elevation.from;
+            const along = (t0Joint === joint) === ahead ? rise : 0 - rise;
+            const its = curve.fullLength > 0 ? along / curve.fullLength : 0;
+            count++;
+            if (slope === null) slope = its;
+            else if (slope * its <= 0) slope = 0;
+            else if (Math.abs(its) < Math.abs(slope)) slope = its;
+        }
+        if (slope === null || count < 2) return null;
+        return at.direction.tangent.has(far) ? slope : 0 - slope;
     }
 
     /**

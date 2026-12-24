@@ -90,6 +90,22 @@ describe('SegmentPath', () => {
         expect(q.hy).toBeCloseTo(-p.hy, 6);
     });
 
+    it('bends between slopes, from either end', () => {
+        const heights = { from: 1, to: 3, startSlope: 0, endSlope: 0.01 };
+        const on = new SegmentPath(bend(), heights);
+        const back = new SegmentPath(bend(), heights, true);
+        expect(on.at(0)).toMatchObject({ z: 1, slope: 0 });
+        expect(on.at(on.length).slope).toBeCloseTo(0.01, 12);
+        expect(back.at(0).slope).toBeCloseTo(-0.01, 12);
+        for (let s = 0; s + 1 <= on.length; s += 3) {
+            const [a, b] = [on.at(s), on.at(s + 1)];
+            expect(b.z - a.z).toBeCloseTo((a.slope + b.slope) / 2, 3);
+            const q = back.at(on.length - s);
+            expect(q.z).toBeCloseTo(a.z, 9);
+            expect(q.slope).toBeCloseTo(0 - a.slope, 9);
+        }
+    });
+
     it('spaces points by arc length', () => {
         const path = new SegmentPath(bend(), FLAT);
         for (let s = 0; s + 1 <= path.length; s += 7) {

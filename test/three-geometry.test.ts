@@ -13,13 +13,14 @@ import {
     sampleSegment,
     segmentShapeOf,
 } from '../src/three/geometry.js';
-import { getElevationAtT } from '../src/tracks/utils.js';
+import { HeightProfile } from '../src/tracks/height-profile.js';
 
 const STRAIGHT = (length = 20) =>
     new BCurve([
         { x: 0, y: 0 },
         { x: length, y: 0 },
     ]);
+const LEVEL = { from: 0, to: 0 };
 // A gentle arc (radius about 250 m) and a tight one (radius about 12 m).
 const GENTLE = () =>
     new BCurve([
@@ -90,23 +91,28 @@ function topHalfWidth(g: BufferGeometry): number {
 
 describe('sampleSegment', () => {
     it('keeps a straight to its two ends, with the ends exact', () => {
-        const s = sampleSegment(STRAIGHT(50), 0, 5);
+        const s = sampleSegment(STRAIGHT(50), { from: 0, to: 5 });
         expect(s.map(p => p.t)).toEqual([0, 1]);
         expect(s[0]).toMatchObject({ x: 0, y: -0, z: 0 });
         expect(s[1]).toMatchObject({ x: 50, z: 5 });
     });
 
-    it('takes z from getElevationAtT at the same parameter', () => {
-        for (const p of sampleSegment(GENTLE(), 2, 8)) {
+    it('rises by distance along the curve, not by its parameter', () => {
+        const curve = new BCurve([
+            { x: 0, y: 0 },
+            { x: 10, y: 0 },
+            { x: 100, y: 60 },
+        ]);
+        const { fullLength } = curve;
+        for (const p of sampleSegment(curve, { from: 2, to: 8 }))
             expect(p.z).toBeCloseTo(
-                getElevationAtT(p.t, { elevation: { from: 2, to: 8 } }),
+                2 + (6 * curve.lengthAtT(p.t)) / fullLength,
                 9
             );
-        }
     });
 
     it('uses scene coordinates and the scene image of the world normal', () => {
-        const [first] = sampleSegment(STRAIGHT(), 0, 0);
+        const [first] = sampleSegment(STRAIGHT(), LEVEL);
         // World tangent (1, 0), world normal (0, 1), scene normal (0, -1).
         expect(first.normal.x).toBeCloseTo(0, 9);
         expect(first.normal.y).toBeCloseTo(-1, 9);
@@ -117,7 +123,7 @@ describe('sampleSegment', () => {
         ['a tight curve', TIGHT],
     ])('stays within 2 cm of %s', (_name, make) => {
         const curve = make();
-        const s = sampleSegment(curve, 0, 0);
+        const s = sampleSegment(curve, LEVEL);
         expect(s.length).toBeGreaterThan(2);
         for (let i = 0; i + 1 < s.length; i++) {
             const a = s[i];
@@ -138,7 +144,7 @@ describe('sampleSegment', () => {
         }
     });
 
-    it('samples an unevenly parametrised sloped straight by height too', () => {
+    it('keeps a sloped straight to its ends, however its t runs', () => {
         // P1 = P0 and P2 = P3: a straight whose t runs fast in the middle.
         const curve = new BCurve([
             { x: 0, y: 0 },
@@ -146,32 +152,38 @@ describe('sampleSegment', () => {
             { x: 100, y: 0 },
             { x: 100, y: 0 },
         ]);
-        const model = { elevation: { from: 0, to: 5 } };
-        const s = sampleSegment(curve, 0, 5);
-        expect(s.length).toBeGreaterThan(2);
-        expect(s[0].t).toBe(0);
-        expect(s[s.length - 1].t).toBe(1);
-        for (const p of s) {
-            expect(p.z).toBeCloseTo(getElevationAtT(p.t, model), 9);
-        }
-        // The mesh interpolates linearly in position along each chord.
-        for (let k = 0; k <= 50; k++) {
-            const t = k / 50;
-            let i = 0;
-            while (i + 2 < s.length && s[i + 1].t <= t) i++;
-            const a = s[i];
-            const b = s[i + 1];
-            const c = curve.get(t);
-            const u = (c.x - a.x) / (b.x - a.x);
-            const z = a.z + (b.z - a.z) * u;
-            expect(Math.abs(z - getElevationAtT(t, model))).toBeLessThanOrEqual(
-                MAX_CHORD_ERROR * 1.5
-            );
+        const s = sampleSegment(curve, { from: 0, to: 5 });
+        expect(s.map(p => [p.t, p.z])).toEqual([
+            [0, 0],
+            [1, 5],
+        ]);
+    });
+
+    it('follows the bends between slopes within 2 cm, exact at the ends', () => {
+        const heights = { from: 0, to: 3.2, startSlope: 0, endSlope: 0 };
+        for (const curve of [STRAIGHT(80), GENTLE()]) {
+            const profile = new HeightProfile(curve.fullLength, heights);
+            const s = sampleSegment(curve, heights);
+            expect([s[0]!.z, s.at(-1)!.z]).toEqual([0, 3.2]);
+            // Enough to look round, and few enough to draw.
+            expect(s.length).toBeGreaterThan(6);
+            expect(s.length).toBeLessThan(40);
+            for (let i = 0; i + 1 < s.length; i++) {
+                const [a, b] = [s[i]!, s[i + 1]!];
+                const [from, to] = [a.t, b.t].map(t => curve.lengthAtT(t));
+                for (const u of [0.25, 0.5, 0.75]) {
+                    const z = profile.heightAt(from! + (to! - from!) * u);
+                    expect(
+                        Math.abs(z - (a.z + (b.z - a.z) * u))
+                    ).toBeLessThanOrEqual(MAX_CHORD_ERROR * 1.5);
+                }
+            }
         }
     });
 
     it('samples the tight curve more densely than the gentle one', () => {
-        const per = (c: BCurve) => sampleSegment(c, 0, 0).length / c.fullLength;
+        const per = (c: BCurve) =>
+            sampleSegment(c, LEVEL).length / c.fullLength;
         expect(per(TIGHT())).toBeGreaterThan(per(GENTLE()));
     });
 });
@@ -465,6 +477,28 @@ describe('catenary', () => {
             2 + 0.15 + 5.5,
             6
         );
+    });
+
+    it('stands masts and hangs the wire over the bends between slopes', () => {
+        const elevation = { from: 0, to: 6, startSlope: 0, endSlope: 0 };
+        const { catenary, rails } = buildSegmentGeometries(
+            shape({ curve: STRAIGHT(100), electrified: true, elevation })
+        );
+        const profile = new HeightProfile(100, elevation);
+        const base = verts(catenary!).filter(
+            v => Math.abs(v.x - 25) < 0.2 && Math.abs(v.y) > 1 && v.z < 6
+        );
+        const quarter = profile.heightAt(25);
+        expect(quarter).toBeLessThan(1.1);
+        expect(Math.min(...base.map(v => v.z))).toBeCloseTo(quarter, 5);
+        // The wire keeps its height over the rails.
+        const wire = verts(catenary!).filter(v => Math.abs(v.y) < 0.03);
+        const heads = verts(rails).filter(v => v.y > 0);
+        for (const x of new Set(wire.map(v => v.x))) {
+            const top = (vs: V[]) =>
+                Math.max(...vs.filter(v => v.x === x).map(v => v.z));
+            expect(top(wire) - top(heads)).toBeCloseTo(5.52, 4);
+        }
     });
 
     it('stands each mast on the track height at its place on a slope', () => {

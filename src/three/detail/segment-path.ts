@@ -1,6 +1,9 @@
 import type { BCurve } from '@ue-too/curve';
 
-import { getElevationAtT } from '../../tracks/utils.js';
+import {
+    HeightProfile,
+    type SegmentHeights,
+} from '../../tracks/height-profile.js';
 import { unitTangent } from '../geometry.js';
 
 /** A point on a track's centreline, in scene coordinates. */
@@ -29,10 +32,11 @@ export class SegmentPath {
     readonly length: number;
     /** Arc length at `i / steps`, from t = 0. */
     private readonly _table: Float64Array;
+    private readonly _profile: HeightProfile;
 
     constructor(
         private readonly _curve: BCurve,
-        private readonly _elevation: { from: number; to: number },
+        heights: SegmentHeights,
         private readonly _reversed = false
     ) {
         const steps = Math.min(
@@ -48,25 +52,24 @@ export class SegmentPath {
         }
         this._table = table;
         this.length = table[steps]!;
+        this._profile = new HeightProfile(this.length, heights);
     }
 
     at(s: number): PathPoint {
         const along = Math.min(this.length, Math.max(0, s));
-        const t = this._tAt(this._reversed ? this.length - along : along);
+        const from0 = this._reversed ? this.length - along : along;
+        const t = this._tAt(from0);
         const p = this._curve.get(t);
         const tangent = unitTangent(this._curve, t);
-        const d = this._curve.derivative(t);
-        const speed = Math.hypot(d.x, d.y);
-        const rise = this._elevation.to - this._elevation.from;
         const sign = this._reversed ? -1 : 1;
         return {
             s: along,
             x: p.x,
             y: -p.y,
-            z: getElevationAtT(t, { elevation: this._elevation }),
+            z: this._profile.heightAt(from0),
             hx: sign * tangent.x,
             hy: sign * -tangent.y,
-            slope: speed > 1e-9 ? (sign * rise) / speed : 0,
+            slope: sign * this._profile.slopeAt(from0),
         };
     }
 
