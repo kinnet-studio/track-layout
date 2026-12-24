@@ -402,13 +402,25 @@ needs the optional peer `three`, `>=0.186.1 <0.188`, and imports nothing from Pi
 - **`TrackScene`.** `new TrackScene(graph)` builds a three.js `Scene` that
   draws the laid track from one batched mesh per part (ballast, slab,
   sleepers, bed, rails and catenary), however many segments there are, so
-  three.js handles seven objects a frame whatever the layout's size, and two
+  three.js handles seven objects a frame whatever the layout's size, and five
   more while a `TrackView3D` orbits. It keeps
   them in step with the graph's add, remove, style and height events,
   replacing only the segments that changed.
     - `bounds()` gives the layout's extent in scene coordinates.
     - `onChange(listener)` calls back after any segment is added, rebuilt or
       removed, and returns a function that stops it.
+    - `setGround(sampler)` gives the ground's height, `getHeight(x, y)` in
+      metres at a point of the board, for what raised track stands on. Without
+      it the ground is flat at 0 m. Call it again when the heights change.
+    - `setScans({ concrete, concreteNormal, grass })` draws viaducts and
+      embankments with photographs, as three.js textures: Poly Haven's
+      [Concrete Wall 008](https://polyhaven.com/a/concrete_wall_008) (colour
+      and OpenGL normal map) and
+      [Grass Ground](https://polyhaven.com/a/grass_ground), whose panels and
+      size the look is fitted to. They aren't in this package. Give them
+      `RepeatWrapping`, mipmaps, and `SRGBColorSpace` except for the normal
+      map, and dispose of them yourself. Without them the concrete and grass
+      are plainer.
     - `dispose()` stops listening and frees the batches and materials.
 - **`TrackView3D`.** `new TrackView3D(canvas, trackScene, options)` draws a
   `TrackScene` on a canvas, on demand: only after the scene, the camera or
@@ -434,6 +446,15 @@ needs the optional peer `three`, `>=0.186.1 <0.188`, and imports nothing from Pi
       its stones up close. Where a pixel covers more than 3 cm (about 29 m
       from the camera on an 800-pixel-high canvas, twice that at a pixel ratio
       of 2) rails and sleepers have fewer faces, too small to miss.
+    - **Viaducts and embankments.** While orbiting, track 0.35 m or more above
+      the ground stands on an embankment, and from 1.5 m on a viaduct: a box
+      girder with parapets on piers about 25 m apart. Tracks side by side share
+      a deck and its piers, at turnouts and crossings too. Piers keep clear of
+      the tracks below, on a portal if need be, and the girder gets thinner
+      over a track that needs the room. They are built over a few frames,
+      nearest first, for the whole layout, follow edits and `setGround`, and
+      have a plainer version for where a pixel covers more than 15 cm. There
+      are no tunnels: track under the ground is just drawn there.
     - **Turnouts.** A joint side with two or more tracks is drawn as a
       turnout, worked out from their curves: left, right, wye, curved or
       three-way. The blades lie for the straightest branch, and for the
