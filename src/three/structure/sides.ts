@@ -22,6 +22,8 @@ export type DeckSide = {
     under: number;
     /** The track that a joined deck goes on under. */
     next?: { segment: number; s: number };
+    /** How far that one turns away, for each metre across. */
+    skew?: number;
 };
 
 /** One side of an embankment at a point of a track. */
@@ -51,10 +53,8 @@ export function deckSide(
         const reach = Math.min(DECK.half, limit.at);
         return { edge: 'open', reach, top, under };
     }
-    const other = site.deck(
-        limit.segment,
-        site.path(limit.segment).at(limit.s)
-    );
+    const q = site.path(limit.segment).at(limit.s);
+    const other = site.deck(limit.segment, q);
     if (other.kind !== 'viaduct') {
         const reach = Math.min(DECK.half, limit.at);
         return { edge: 'flush', reach, top, under };
@@ -65,6 +65,9 @@ export function deckSide(
         top: (top + other.top) / 2,
         under: (under + other.under) / 2,
         next: { segment: limit.segment, s: limit.s },
+        skew: Math.abs(
+            (p.hx * q.hy - p.hy * q.hx) / (p.hx * q.hx + p.hy * q.hy || 1)
+        ),
     };
 }
 

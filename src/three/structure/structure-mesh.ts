@@ -1,7 +1,7 @@
 import { BufferGeometry, Float32BufferAttribute } from 'three';
 
 import type { PathPoint } from '../detail/segment-path.js';
-import { ABUTMENT, DECK, INTO_GROUND } from './dims.js';
+import { DECK, INTO_GROUND } from './dims.js';
 import type { BankSide, DeckSide, Edge } from './sides.js';
 import type { Hand, Site } from './site.js';
 import type { BankStation, DeckStation } from './stations.js';
@@ -134,6 +134,30 @@ function stops(a: Outline, b: Outline): boolean {
     );
 }
 
+/** An outline `by` metres on along its track. */
+function moved({ p, edge, reach, points }: Outline, by: number): Outline {
+    const { s, x, y, z, hx, hy, slope } = p;
+    const up = slope * by;
+    return {
+        p: { ...p, s: s + by, x: x + hx * by, y: y + hy * by, z: z + up },
+        edge,
+        reach,
+        points: points.map(([out, z]): Point => [out, z + up]),
+    };
+}
+
+/** An outline's level parts as far as `reach`, and no side. */
+function upTo({ p, points }: Outline, reach: number): Outline {
+    const { 1: top } = points[0]!;
+    const { 0: last, 1: under } = points[points.length - 1]!;
+    const cut = points.map(([out], i): Point => {
+        if (out === 0) return points[i]!;
+        // A girder's comes back underneath; an embankment's has only a top.
+        return [reach, last === 0 && i > FASCIA ? under : top];
+    });
+    return { p, edge: 'joined', reach, points: cut };
+}
+
 /**
  * Join one side's outlines along the track. `hidden` strips show nothing, and
  * `crest` tells how high rain runs down a strip from, and `rails` how
@@ -170,17 +194,19 @@ function loft(
         /** The last station's two vertices, if the next face can share them. */
         let last: [number, number] | null = null;
         for (let i = 0; i + 1 < outlines.length; i++) {
-            const a = outlines[i]!;
-            const b = outlines[i + 1]!;
+            let a = outlines[i]!;
+            let b = outlines[i + 1]!;
+            const cut = stops(a, b);
+            if (cut) {
+                // What the two share goes on, and beyond is the other track's.
+                if (a.edge === 'joined') b = upTo(b, a.reach);
+                else a = upTo(a, b.reach);
+            }
             const [a0, a1] = [a.points[k]!, a.points[k + 1]!];
             const [b0, b1] = [b.points[k]!, b.points[k + 1]!];
             const na = across(a.p, hand, a0, a1);
             const nb = across(b.p, hand, b0, b1);
-            if (
-                (na === null && nb === null) ||
-                stops(a, b) ||
-                hidden(k, a, b)
-            ) {
+            if ((na === null && nb === null) || hidden(k, a, b)) {
                 last = null;
                 continue;
             }
@@ -212,7 +238,7 @@ function loft(
                 mesh.triangle(q!, s!, r!, normal);
                 continue;
             }
-            const [p, q]: [number, number] = last ?? [
+            const [p, q]: [number, number] = (cut ? null : last) ?? [
                 mesh.vertex(corners[0], towards, surfaces[0]),
                 mesh.vertex(corners[1], towards, surfaces[1]),
             ];
@@ -221,7 +247,7 @@ function loft(
             const s = mesh.vertex(corners[3], after, surfaces[3]);
             mesh.triangle(p, q, r, towards);
             mesh.triangle(q, s, r, towards);
-            last = nb === null ? null : [r, s];
+            last = cut || nb === null ? null : [r, s];
         }
     }
 }
@@ -345,21 +371,24 @@ export function addDeck(
             const points = deckOutline(station, side, plain);
             return { p: station.p, edge, reach, points };
         });
-        loft(
-            mesh,
-            outlines,
-            hand,
-            (strip, a, b) =>
-                strip === FASCIA && a.edge === 'joined' && b.edge === 'joined',
-            (strip, points) =>
-                strip === WEB ? points[5]![1] + SHELTER : points[3]![1],
-            (strip, points) =>
-                strip === RIM || strip === FASCIA
-                    ? points[0]![1] + RAILS_UP
-                    : null
-        );
-        const close = (i: number, way: 1 | -1) => {
-            const { p, points } = outlines[i]!;
+        const lofted = (outlines: readonly Outline[]) =>
+            loft(
+                mesh,
+                outlines,
+                hand,
+                (strip, a, b) =>
+                    strip === FASCIA &&
+                    a.edge === 'joined' &&
+                    b.edge === 'joined',
+                (strip, points) =>
+                    strip === WEB ? points[5]![1] + SHELTER : points[3]![1],
+                (strip, points) =>
+                    strip === RIM || strip === FASCIA
+                        ? points[0]![1] + RAILS_UP
+                        : null
+            );
+        lofted(outlines);
+        const close = ({ p, points }: Outline, way: 1 | -1) => {
             const [middle, inner, innerTop, outerTop, edge, root, corner, low] =
                 points as [
                     Point,
@@ -389,8 +418,7 @@ export function addDeck(
         };
         // A plain girder is filled in under its wings, where a fine one that
         // goes on from it would show that it is hollow.
-        const fill = (i: number, way: 1 | -1) => {
-            const { p, points } = outlines[i]!;
+        const fill = ({ p, points }: Outline, way: 1 | -1, i: number) => {
             const { top, [name]: side } = stations[i]!;
             if (!plain || side.edge !== 'open') return;
             mesh.face(
@@ -401,28 +429,47 @@ export function addDeck(
                 points[3]![1]
             );
         };
-        (ends.start ? close : fill)(0, -1);
-        (ends.end ? close : fill)(stations.length - 1, 1);
+        const last = stations.length - 1;
+        (ends.start ? close : fill)(outlines[0]!, -1, 0);
+        (ends.end ? close : fill)(outlines[last]!, 1, last);
+        // Where the track beside it ends, its deck is cut off square to that
+        // one, and this one's square to its own: go on over what is between.
+        for (let i = 0; i < last; i++) {
+            const [a, b] = [outlines[i]!, outlines[i + 1]!];
+            if (!stops(a, b)) continue;
+            const ahead = a.edge === 'joined';
+            const [joined, open] = ahead ? [a, b] : [b, a];
+            const { skew = 0 } = stations[ahead ? i : i + 1]![name];
+            const by =
+                b.p.s - a.p.s + Math.min(skew, 1) * (open.reach - joined.reach);
+            const way = ahead ? -1 : 1;
+            const over = moved(open, way * by);
+            lofted(ahead ? [over, open] : [open, over]);
+            close(over, way);
+        }
     }
 }
 
-/** The wall that carries a viaduct's end at `station`; the bridge goes `way`. */
+/**
+ * The wall that carries a viaduct's end at `station`, and goes `along` under
+ * the bridge: back, where that is less than 0.
+ */
 export function addAbutment(
     mesh: StructureMesh,
     site: Site,
     { p, top, left, right }: DeckStation,
-    way: 1 | -1
+    along: number
 ): void {
-    const from = way * EVEN;
-    const to = way * ABUTMENT.length;
+    const from = Math.sign(along) * Math.min(EVEN, Math.abs(along) / 2);
+    const to = along;
     const corners = [
         [from, left.reach - EVEN],
         [to, left.reach - EVEN],
         [to, EVEN - right.reach],
         [from, EVEN - right.reach],
-    ].map(([along, out]): [number, number] => [
-        p.x + p.hx * along! - p.hy * out!,
-        p.y + p.hy * along! + p.hx * out!,
+    ].map(([on, out]): [number, number] => [
+        p.x + p.hx * on! - p.hy * out!,
+        p.y + p.hy * on! + p.hx * out!,
     ]);
     // It goes on inside the girder, to under the deck.
     addBlock(mesh, corners, footOf(site, corners), top - DECK.edge / 2);

@@ -144,8 +144,15 @@ describe('how far a deck reaches', () => {
         expect(side(b, 50, -1).reach).toBeCloseTo(2, 3);
         // Not so close that its own track is in the way.
         const c = straight(0, 100, 100);
-        straight(0, 100, 102, [8, 8]);
+        straight(0, 100, 102, [9, 9]);
         expect(side(c, 50, 1).reach).toBe(DECK.least);
+        // As close as branches that have yet to part, they still share one.
+        const f = straight(0, 100, 400);
+        straight(0, 100, 402, [7, 7]);
+        const { edge, reach, top } = side(f, 50, 1);
+        expect(edge).toBe('joined');
+        expect(reach).toBeCloseTo(1.02, 3);
+        expect(top).toBeCloseTo(6.5 - 0.3, 6);
         // It widens again as the other rises, with no step.
         const e = straight(0, 100, 300, [6, 6]);
         straight(0, 100, 304, [6, 16]);
@@ -241,4 +248,18 @@ describe('how far a deck reaches', () => {
         const low = straight(0, 100, 100, [2, 2]);
         expect(side(low, 50, 1).under).toBeCloseTo(0.4, 6);
     });
+});
+
+it('gets thinner little by little beside a track that falls away', () => {
+    for (const y of [4, 7]) {
+        const n = straight(0, 300, 40 * y, [9, 9]);
+        straight(0, 300, 40 * y + y, [9, 0]);
+        const site = newSite();
+        const depth = (s: number) => {
+            const { top, under } = site.deck(n, site.path(n).at(s));
+            return top - under;
+        };
+        for (let s = 0; s < 300; s += 1)
+            expect(Math.abs(depth(s + 1) - depth(s))).toBeLessThan(0.05);
+    }
 });

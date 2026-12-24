@@ -29,7 +29,9 @@ export class Layer {
     ) {}
 
     joint([x, y]: Vec, angle: number, height = 0): number {
-        const key = `${x.toFixed(4)} ${y.toFixed(4)} ${height}`;
+        // Without the sign that rounding leaves on a zero.
+        const [u, v] = [x, y].map(value => (Math.round(value * 1e4) + 0) / 1e4);
+        const key = `${u} ${v} ${height}`;
         let joint = this._joints.get(key);
         // A joint goes with its last segment.
         if (joint === undefined || this.graph.getJoint(joint) === null) {

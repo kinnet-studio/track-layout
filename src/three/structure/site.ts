@@ -9,6 +9,7 @@ import {
     CLEAR_ABOVE,
     DECK,
     EMBANKMENT_FROM,
+    PARTING,
     ROOM,
     SAME_DECK,
     VIADUCT_FROM,
@@ -33,7 +34,7 @@ export type Limit = {
     at: number;
     segment: number;
     s: number;
-    /** Whether the two are at one height, and not just alongside. */
+    /** Whether the two share a deck, and aren't just alongside. */
     level: boolean;
 };
 
@@ -223,11 +224,12 @@ export class Site {
             if (d === null) continue;
             const q = this.nearest(segment, p.x + nx * d, p.y + ny * d);
             const apart = Math.abs(q.z - p.z);
-            const level = apart <= SAME_DECK;
-            if (!level) {
+            const same = apart <= SAME_DECK;
+            if (!same) {
                 if (apart >= CLEAR_ABOVE) continue;
                 if (Math.abs(p.hx * q.hy - p.hy * q.hx) > ALONGSIDE) continue;
             }
+            const level = same || (d < DECK.least && apart <= PARTING);
             let at = d;
             if (!level) {
                 at = Math.max(d, DECK.least);
@@ -335,12 +337,16 @@ export class Site {
             )
                 continue;
             const q = this.nearest(other, p.x, p.y);
-            if (q.away > AROUND || p.z - q.z < VIADUCT_FROM) continue;
+            const lower = p.z - q.z;
+            if (q.away > AROUND || lower < VIADUCT_FROM) continue;
             const beside = Math.max(0, q.away - DECK.half - ROOM.beside);
+            // Nothing fits under it so far, and it may only be falling away.
+            const soon = Math.max(0, 1 - (lower - VIADUCT_FROM) / ROOM.falling);
             depth = Math.min(
                 depth,
                 Math.max(DECK.shallowest, top - q.z - ROOM.above) +
-                    beside * ROOM.taper
+                    beside * ROOM.taper +
+                    soon * DECK.depth
             );
         }
         return Math.max(DECK.shallowest, depth);

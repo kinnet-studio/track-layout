@@ -68,6 +68,8 @@ export class TrackStructures {
     private _bridge: Bridge | null = null;
     /** Piers that show until the planning is done. */
     private _outgoing: Drawn[] = [];
+    /** Hidden, and to be taken out of the batches when there is time. */
+    private _hidden: Drawn[] = [];
     /** When the last update was, if it left more to build. */
     private _building: number | null = null;
     private readonly _camera = new Vector3();
@@ -135,6 +137,7 @@ export class TrackStructures {
             const n = jobs[jobs.length - 1];
             if (n !== undefined && this._buildSome(n)) jobs.pop();
             this._planSome();
+            this._dropSome();
         } while (this._busy && performance.now() < until);
         this._building = this._busy ? now : null;
         return this._busy;
@@ -152,10 +155,15 @@ export class TrackStructures {
         this._planning = null;
         this._bridge = null;
         this._outgoing = [];
+        this._hidden = [];
     }
 
     private get _busy(): boolean {
-        return this._jobs.size > 0 || this._planning !== null;
+        return (
+            this._jobs.size > 0 ||
+            this._planning !== null ||
+            this._hidden.length > 0
+        );
     }
 
     private _newSite(): Site {
@@ -173,8 +181,15 @@ export class TrackStructures {
         if (changed === null || changed.size > MANY) {
             this._site = this._newSite();
             touched = new Set(this._graph.trackCurveManager.livingEntities);
-            for (const n of this._decks.keys()) touched.add(n);
-            for (const n of this._bridges.keys()) touched.add(n);
+            // And those that are gone, however far their building had come.
+            for (const known of [
+                this._decks.keys(),
+                this._jobs.keys(),
+                this._bridges.keys(),
+                this._unplanned,
+            ]) {
+                for (const n of known) touched.add(n);
+            }
         } else {
             touched = this._site.forget(changed);
         }
@@ -340,11 +355,20 @@ export class TrackStructures {
         batch.setVisible(plain, far);
     }
 
+    /** Hide `all` for good. three takes long to remove many at once. */
     private _remove(all: readonly Drawn[]): void {
-        for (const { batch, fine, plain } of all) {
-            batch.remove(fine);
-            batch.remove(plain);
+        for (const drawn of all) {
+            const { batch, shows } = drawn;
+            if (shows !== null) batch.setVisible(drawn[shows], false);
+            this._hidden.push(drawn);
         }
+    }
+
+    private _dropSome(): void {
+        const drawn = this._hidden.pop();
+        if (drawn === undefined) return;
+        drawn.batch.remove(drawn.fine);
+        drawn.batch.remove(drawn.plain);
     }
 
     private _nearestLast(segments: Iterable<number>): number[] {

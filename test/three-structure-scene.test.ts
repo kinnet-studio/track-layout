@@ -89,7 +89,13 @@ describe('what raised track stands on, in the scene', () => {
             expect(names).toContain(`batch:${name}`);
             expect(drawn()[name]!.length).toBeGreaterThan(0);
         }
+        const freed: string[] = [];
+        for (const name of NAMES) {
+            const { geometry } = batches()![name].mesh;
+            geometry.addEventListener('dispose', () => freed.push(name));
+        }
         scene.clearDetail();
+        expect(freed).toEqual([...NAMES]);
         expect(batches()).toBeNull();
         expect(scene.scene.children).toHaveLength(children);
     });
@@ -205,5 +211,49 @@ describe('what raised track stands on, in the scene', () => {
             settle();
             expect(drawn()).toEqual(afresh());
         }
+    }, 20_000);
+
+    it('carries on when everything goes before it is built', () => {
+        const layer = new Layer(graph);
+        for (let i = 0; i < 60; i++) straight(layer, 0, 200, 12 * i);
+        expect(scene.updateDetail(CAMERA, 0)).toBe(true);
+        for (const n of [...graph.trackCurveManager.livingEntities])
+            graph.removeTrackSegment(n);
+        settle();
+        expect(drawn()).toEqual({ girders: [], piers: [], banks: [] });
+        // Nor is anything hidden left behind.
+        for (const name of NAMES)
+            expect(batches()![name].stats.liveInstances).toBe(0);
+
+        const again = new Layer(graph);
+        for (let i = 0; i < 10; i++) straight(again, 0, 200, 12 * i);
+        expect(scene.updateDetail(CAMERA, 0)).toBe(true);
+        const hills = { getHeight: (x: number) => x / 100 };
+        scene.setGround(hills);
+        graph.removeTrackSegment(graph.trackCurveManager.livingEntities[9]!);
+        settle();
+        expect(drawn()).toEqual(afresh(hills));
+    });
+
+    it('builds a layout that is still loading', async () => {
+        const from = new TrackGraph();
+        const layer = new Layer(from);
+        for (let k = 0; k < 4; k++) {
+            for (let i = 0; i < 40; i++)
+                straight(layer, 30 * i, 30 * (i + 1), 12 * k);
+        }
+        const camera = new Vector3(300, 12, 60);
+        scene.updateDetail(camera, 0);
+        let frames = 0;
+        await graph.loadFromSerializedData(from.serialize(), {
+            yieldToFrame: async () => {
+                frames++;
+                // Each frame builds all it can of what is there.
+                settle(scene, camera);
+            },
+        });
+        expect(frames).toBeGreaterThan(1);
+        settle(scene, camera);
+        expect(drawn()).toEqual(afresh());
     }, 20_000);
 });

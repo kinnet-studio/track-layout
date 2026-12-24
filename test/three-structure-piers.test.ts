@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
+import { Mesh, MeshBasicMaterial, Raycaster, Vector3 } from 'three';
 
 import type { TerrainSampler } from '../src/shared/terrain.js';
 import { TrackPaths } from '../src/three/detail/track-paths.js';
@@ -246,6 +247,7 @@ describe('piers', () => {
         for (let i = -10; i <= 10; i++)
             layer.segment([40, 4 * i], 0, [120, 4 * i], 0, [0, 0]);
         const piers = plan();
+        expect(piers.length).toBeGreaterThanOrEqual(3);
         expect(nearest(piers)).toBeGreaterThan(1.6);
         for (const { x } of piers) expect(x < 45 || x > 115).toBe(true);
     });
@@ -257,7 +259,9 @@ describe('piers', () => {
         const piers = plan();
         const site = newSite();
         const lower = [...graph.trackCurveManager.livingEntities][1]!;
-        for (const { x, y, across } of feet(piers.filter(p => p.top > 9))) {
+        const high = feet(piers.filter(p => p.top > 9));
+        expect(high.length).toBeGreaterThanOrEqual(5);
+        for (const { x, y, across } of high) {
             const { away } = site.nearest(lower, x, y);
             expect(away - across / 2).toBeGreaterThan(2.75);
         }
@@ -266,10 +270,15 @@ describe('piers', () => {
     it('stand on the terrain', () => {
         const layer = new Layer(graph);
         straight(layer, 0, 160, 0, [20, 20]);
-        const site = newSite({ getHeight: x => 10 - x / 20 });
-        for (const { x, foot } of feet(plan(site))) {
-            expect(foot).toBeLessThan(10 - x / 20);
-            expect(foot).toBeGreaterThan(10 - x / 20 - 1);
+        // The board's y points down, and the scene's up.
+        const ground = (x: number, y: number) => 10 - x / 20 + y;
+        straight(layer, 0, 160, 5, [20, 20]);
+        const site = newSite({ getHeight: (x, y) => ground(x, -y) });
+        const all = feet(plan(site));
+        expect(all.length).toBeGreaterThanOrEqual(7);
+        for (const { x, y, across, foot } of all) {
+            expect(foot).toBeLessThan(ground(x, y) - across / 2);
+            expect(foot).toBeGreaterThan(ground(x, y) - across / 2 - 1);
         }
     });
 
@@ -284,7 +293,14 @@ describe('piers', () => {
             const [from, to] = [i * quarter, (i + 1) * quarter];
             layer.segment(at(from), from, at(to), to, [6, 6]);
         }
+        const [line, ...others] = linesOf(
+            newSite(),
+            graph.trackCurveManager.livingEntities
+        );
+        expect(others).toEqual([]);
+        expect([line!.start, line!.end]).toEqual(['loop', 'loop']);
         const piers = plan();
+        expect(piers).toHaveLength(25);
         const angles = piers
             .map(({ x, y }) => Math.atan2(y - 100, x))
             .sort((a, b) => a - b);
@@ -293,7 +309,8 @@ describe('piers', () => {
                 ? a - angles[angles.length - 1]! + 2 * Math.PI
                 : a - angles[i - 1]!
         );
-        expect(Math.max(...gaps) * 100).toBeLessThan(38);
+        expect(Math.max(...gaps) * 100).toBeLessThan(26);
+        expect(Math.min(...gaps) * 100).toBeGreaterThan(24);
     });
 
     it('are drawn from the ground to the girder', () => {
@@ -310,6 +327,57 @@ describe('piers', () => {
             // The underside is at 6 - 0.3 - 1.8.
             expect(max.z).toBeCloseTo(3.93, 2);
             expect(max.y).toBeCloseTo(-min.y, 6);
+        }
+    });
+
+    it('are drawn where they were planned, beams and all', () => {
+        const layer = new Layer(graph);
+        // Off to one side of the middle, with a track to straddle.
+        straight(layer, 0, 100, 0, [9, 9]);
+        straight(layer, 0, 100, 0.9, [0, 0]);
+        for (const y of [4, 8, 12]) straight(layer, 200, 300, y, [9, 9]);
+        straight(layer, 200, 300, 0, [9, 9]);
+        const piers = plan();
+        const [portal, wide] = [
+            piers.find(({ x }) => x < 100)!,
+            piers.find(({ x }) => x > 200)!,
+        ];
+        expect(portal.columns).toHaveLength(2);
+        expect(wide.columns.length).toBeGreaterThan(1);
+        for (const pier of [portal, wide]) {
+            for (const plain of [false, true]) {
+                const mesh = new StructureMesh();
+                addPier(mesh, pier, plain);
+                const drawn = new Mesh(
+                    mesh.geometry(),
+                    new MeshBasicMaterial()
+                );
+                const ray = (from: Vector3, way: Vector3) =>
+                    new Raycaster(from, way).intersectObject(drawn)[0]?.point;
+                const { x, y, hx, hy, beam, columns } = pier;
+                const across = (u: number, z: number) =>
+                    new Vector3(x - hy * u, y + hx * u, z);
+                for (const { at, foot } of columns) {
+                    // From in front, at the height of a man.
+                    const from = across(at, foot + 1.7);
+                    from.x -= hx * 9;
+                    from.y -= hy * 9;
+                    const hit = ray(from, new Vector3(hx, hy, 0));
+                    expect(hit).toBeDefined();
+                    expect(hit!.distanceTo(from)).toBeLessThan(9);
+                }
+                const { from, to, bottom } = beam!;
+                for (const part of [0.02, 0.5, 0.98]) {
+                    const u = from + (to - from) * part;
+                    const under = ray(
+                        across(u, bottom - 0.5),
+                        new Vector3(0, 0, 1)
+                    );
+                    expect(under?.z).toBeCloseTo(bottom, 6);
+                    const over = ray(across(u, 20), new Vector3(0, 0, -1));
+                    expect(over?.z).toBeCloseTo(pier.top, 6);
+                }
+            }
         }
     });
 });

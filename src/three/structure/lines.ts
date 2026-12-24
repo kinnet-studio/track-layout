@@ -14,9 +14,9 @@ export type LinePart = {
 
 /**
  * What a line ends at: an abutment; the end of the track; or a joint where
- * another line goes on.
+ * another line goes on. A loop's ends are one place, at some joint of it.
  */
-export type LineEnd = 'abutment' | 'open' | 'branch';
+export type LineEnd = 'abutment' | 'open' | 'branch' | 'loop';
 
 /** A viaduct followed along the straightest track, as far as it goes. */
 export type Line = {
@@ -74,8 +74,9 @@ export function linesOf(site: Site, segments: Iterable<number>): Line[] {
                 const next = goOn(site, last, onward !== last.reversed);
                 if (typeof next === 'string') return next;
                 const key = `${next.segment} ${next.run}`;
+                if (onward && key === run.key && !next.atEnd) return 'loop';
                 const found = left.get(key);
-                // Back where it began, or into what another line has taken.
+                // Into its own side, or into what another line has taken.
                 if (found === undefined) return 'branch';
                 left.delete(key);
                 const { segment, from, to } = found;
@@ -90,7 +91,7 @@ export function linesOf(site: Site, segments: Iterable<number>): Line[] {
             }
         };
         const end = follow(true);
-        const start = follow(false);
+        const start = end === 'loop' ? end : follow(false);
         lines.push(oneWay(site, parts, start, end));
     }
     const first = new Map(

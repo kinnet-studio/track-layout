@@ -1,5 +1,6 @@
 import type { TrackGraph } from '../../tracks/track.js';
 import { branchesAt } from '../detail/turnout.js';
+import { ABUTMENT } from './dims.js';
 import type { FootingRun } from './footing.js';
 import type { Site } from './site.js';
 import {
@@ -103,10 +104,12 @@ export function buildStretch(site: Site, stretch: Stretch): StretchMeshes {
     const stations = deckStations(site, segment, from, to);
     addDeck(fine, thinned<DeckStation>(stations), ends);
     addDeck(plain, thinned<DeckStation>(stations, PLAIN_STRAY), ends, true);
+    // Not out at the other end of a bridge that is hardly there.
+    const long = Math.min(ABUTMENT.length, to - from);
     for (const mesh of [fine, plain]) {
-        if (abutments.start) addAbutment(mesh, site, stations[0]!, 1);
+        if (abutments.start) addAbutment(mesh, site, stations[0]!, long);
         if (abutments.end)
-            addAbutment(mesh, site, stations[stations.length - 1]!, -1);
+            addAbutment(mesh, site, stations[stations.length - 1]!, -long);
     }
     return { fine, plain };
 }

@@ -14,6 +14,11 @@ export const SHORT_RUN = 10;
 /** Tracks whose heights differ by at most this share a deck. */
 export const SAME_DECK = 0.3;
 /**
+ * So do tracks too close for a deck each, as a turnout's branches where one
+ * climbs, up to this far apart in height: it slopes from one to the other.
+ */
+export const PARTING = 2;
+/**
  * Tracks this far apart in height are clear of each other. A little closer
  * together, their decks already begin to widen over and under each other.
  */
@@ -43,8 +48,12 @@ export const DECK = {
     offGround: 0.4,
 };
 
-/** What a girder leaves a track under it: above its ballast, and beside it. */
-export const ROOM = { above: 4.6, beside: 2, taper: 1 / 8 };
+/**
+ * What a girder leaves a track under it: above its ballast, and beside it. It
+ * gets thinner over the first `falling` metres that the track is a viaduct's
+ * height below.
+ */
+export const ROOM = { above: 4.6, beside: 2, taper: 1 / 8, falling: 2 };
 
 export const EMBANKMENT = {
     /** From the track's centreline to where the slope starts. */

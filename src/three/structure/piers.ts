@@ -381,6 +381,25 @@ function wanted(
 ): [along: number, from: number, to: number][] {
     const found: [number, number, number][] = [];
     const known = [...stands].sort((a, b) => a - b);
+    const between = (a: number, b: number) => {
+        const spans = Math.round((b - a) / PIER.span);
+        for (let k = 1; k < spans; k++) {
+            found.push([
+                a + ((b - a) * k) / spans,
+                a + PIER.apart,
+                b - PIER.apart,
+            ]);
+        }
+    };
+    if (start === 'loop') {
+        // Around from the first that stands, or from one that is put there.
+        const first = known[0] ?? 0;
+        if (known.length === 0) found.push([0, -PIER.shift, PIER.shift]);
+        const stops = [first, ...known.slice(1), first + length];
+        for (let i = 0; i + 1 < stops.length; i++)
+            between(stops[i]!, stops[i + 1]!);
+        return found;
+    }
     const near = (at: number) => known.some(s => Math.abs(s - at) < NEAR_END);
     if (length < NEAR_END) {
         if (start === 'open' && end === 'open' && known.length === 0)
@@ -394,17 +413,8 @@ function wanted(
     if (end === 'open' && !near(last))
         found.push([last, last - PIER.shift, last]);
     const stops = [first, ...known.filter(s => s > first && s < last), last];
-    for (let i = 0; i + 1 < stops.length; i++) {
-        const [a, b] = [stops[i]!, stops[i + 1]!];
-        const spans = Math.round((b - a) / PIER.span);
-        for (let k = 1; k < spans; k++) {
-            found.push([
-                a + ((b - a) * k) / spans,
-                a + PIER.apart,
-                b - PIER.apart,
-            ]);
-        }
-    }
+    for (let i = 0; i + 1 < stops.length; i++)
+        between(stops[i]!, stops[i + 1]!);
     return found;
 }
 
@@ -423,7 +433,11 @@ function place(
             if (at < from - 1e-6 || at > to + 1e-6) continue;
             let section = sections.get(shift);
             if (section === undefined) {
-                const { part, s } = lineAt(line, at);
+                const { length, start } = line;
+                const { part, s } = lineAt(
+                    line,
+                    start === 'loop' ? (at + length) % length : at
+                );
                 const forward = part.reversed ? -1 : 1;
                 section = sectionAt(site, part.segment, s, forward);
                 sections.set(shift, section);
