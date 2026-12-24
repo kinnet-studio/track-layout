@@ -83,6 +83,11 @@ export type TrackUniforms = {
     /** The viewport height in the pixels `uMinWidthPx` counts. */
     uViewportHeight: IUniform<number>;
     uMinWidthPx: IUniform<number>;
+    /**
+     * How far from the camera (m) the detailed track takes over from the
+     * simple one; 0 for nowhere.
+     */
+    uDetailRadius: IUniform<number>;
 };
 
 /**
@@ -227,6 +232,95 @@ varying float vRunning;`,
 };
 
 // ---------------------------------------------------------------------------
+// Near and far
+
+/**
+ * Hand over from the simple rails and sleepers to the detailed ones around the
+ * camera. Both sides run this test with the same noise per pixel, so over the
+ * last fifth of the radius they mix without a gap or an overlap.
+ */
+const DETAIL_PARS = /* glsl */ `
+uniform float uDetailRadius;
+
+bool inDetail(float metresAway) {
+    if (uDetailRadius <= 0.0) return false;
+    float noise = fract(52.9829189 *
+        fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    return noise >= smoothstep(0.8 * uDetailRadius, uDetailRadius, metresAway);
+}
+`;
+const HIDE_NEAR = /* glsl */ `
+    if (inDetail(length(vViewPosition))) discard;`;
+const HIDE_FAR = /* glsl */ `
+    if (!inDetail(length(vViewPosition))) discard;`;
+
+// ---------------------------------------------------------------------------
+// Ballast
+
+/** The ballast's stones are about this far apart (m). */
+const STONE_PITCH = 0.06;
+/** The stones fade out as a pixel grows from the first size to the second (m). */
+const STONE_FADE_START = 0.02;
+const STONE_FADE_END = 0.07;
+
+/**
+ * Shades the ballast as loose stones: each point belongs to the nearest of a
+ * scatter of centres, a stone has its own shade, and the gaps are dark. The
+ * shades average to 1, so the ballast keeps its colour where they fade out.
+ */
+const STONES = {
+    vertexPars: /* glsl */ `
+varying vec2 vGround;`,
+    vertexMain: /* glsl */ `
+    vGround = transformed.xy;`,
+    fragmentPars: /* glsl */ `
+uniform float uPerspective;
+varying vec2 vGround;
+
+// Two numbers in [0, 1) for a grid cell (PCG2D).
+vec2 stoneHash(ivec2 cell) {
+    uvec2 v = uvec2(cell) * 1664525u + 1013904223u;
+    v.x += v.y * 1664525u;
+    v.y += v.x * 1664525u;
+    v ^= v >> 16u;
+    v.x += v.y * 1664525u;
+    v.y += v.x * 1664525u;
+    v ^= v >> 16u;
+    return vec2(v >> 8u) / 16777216.0;
+}
+
+float ballastStones(vec2 ground) {
+    float pixel = max(length(dFdx(ground)), length(dFdy(ground)));
+    float shown = 1.0 - smoothstep(${f(STONE_FADE_START)}, ${f(STONE_FADE_END)}, pixel);
+    if (shown <= 0.0) return 1.0;
+    vec2 at = ground / ${f(STONE_PITCH)} - 0.5;
+    ivec2 corner = ivec2(floor(at));
+    vec2 within = fract(at);
+    float nearest = 8.0;
+    float second = 8.0;
+    float shade = 0.0;
+    for (int i = 0; i < 4; i++) {
+        ivec2 step = ivec2(i & 1, i >> 1);
+        vec2 random = stoneHash(corner + step);
+        vec2 away = vec2(step) + 0.7 * (random - 0.5) - within;
+        float d = dot(away, away);
+        if (d < nearest) {
+            second = nearest;
+            nearest = d;
+            shade = fract(random.x * 7.0 + random.y * 13.0);
+        } else {
+            second = min(second, d);
+        }
+    }
+    float inside = smoothstep(0.0, 0.3, sqrt(second) - sqrt(nearest));
+    return mix(1.0, (0.45 + 0.75 * inside) * (0.8 + 0.4 * shade), shown);
+}
+`,
+    fragmentMain: /* glsl */ `
+    if (uPerspective > 0.5) diffuseColor.rgb *= ballastStones(vGround);`,
+};
+
+// ---------------------------------------------------------------------------
 // Shader patches
 
 type Shader = WebGLProgramParametersWithUniforms;
@@ -286,6 +380,17 @@ function widened(uniforms: TrackUniforms): Extension {
     };
 }
 
+/** The ballast's widening, plus its stones. */
+function widenedStones(uniforms: TrackUniforms): Extension {
+    return {
+        uniforms,
+        vertexPars: WIDEN_VERTEX.pars + STONES.vertexPars,
+        vertexMain: WIDEN_VERTEX.main + STONES.vertexMain,
+        fragmentPars: STONES.fragmentPars,
+        fragmentMain: STONES.fragmentMain,
+    };
+}
+
 /** The surface's widening, plus the sleeper stripes as alpha. */
 function widenedSleepers(
     uniforms: TrackUniforms,
@@ -295,15 +400,37 @@ function widenedSleepers(
         uniforms,
         vertexPars: WIDEN_VERTEX.pars + SLEEPER_VERTEX.pars,
         vertexMain: WIDEN_VERTEX.main + SLEEPER_VERTEX.main,
-        fragmentPars: SLEEPER_FRAGMENT_PARS,
-        fragmentMain: sleeperFragmentMain(style),
+        fragmentPars: SLEEPER_FRAGMENT_PARS + DETAIL_PARS,
+        fragmentMain: HIDE_NEAR + sleeperFragmentMain(style),
     };
 }
 
-function runningStrip(runningColor: number): Extension {
+/** Rails with a running strip, drawn on one side of the handover. */
+function runningStrip(
+    uniforms: TrackUniforms,
+    runningColor: number,
+    hide: string
+): Extension {
     return {
-        uniforms: { uRunningColor: { value: new Color(runningColor) } },
-        ...RUNNING_STRIP,
+        uniforms: {
+            uDetailRadius: uniforms.uDetailRadius,
+            uRunningColor: { value: new Color(runningColor) },
+        },
+        vertexPars: RUNNING_STRIP.vertexPars,
+        vertexMain: RUNNING_STRIP.vertexMain,
+        fragmentPars: RUNNING_STRIP.fragmentPars + DETAIL_PARS,
+        fragmentMain: hide + RUNNING_STRIP.fragmentMain,
+    };
+}
+
+/** Nothing but the near side of the handover. */
+function nearOnly(uniforms: TrackUniforms): Extension {
+    return {
+        uniforms: { uDetailRadius: uniforms.uDetailRadius },
+        vertexPars: '',
+        vertexMain: '',
+        fragmentPars: DETAIL_PARS,
+        fragmentMain: HIDE_FAR,
     };
 }
 
@@ -389,6 +516,11 @@ const isOrthographic = (camera: Camera): camera is OrthographicCamera =>
  * ballast −2, slab −3, sleepers −4, rails −5. They are always the units; a
  * perspective camera also uses them as the factor, and an orthographic camera
  * sets the factor to 0 (see `update`).
+ *
+ * Within `uDetailRadius` of a perspective camera, `detailRails` and
+ * `detailSleepers` show in place of `rails` and the sleeper decals: each pixel
+ * shows one or the other. The surfaces are the same near and far. An
+ * orthographic camera has no detail; its rails are under a pixel wide.
  */
 export class TrackMaterials {
     readonly uniforms: TrackUniforms = {
@@ -397,14 +529,14 @@ export class TrackMaterials {
         uFovTan: { value: 0 },
         uViewportHeight: { value: 1 },
         uMinWidthPx: { value: MIN_TRACK_WIDTH_PX },
+        uDetailRadius: { value: 0 },
     };
-    /** The ballasted surface. */
+    /** The ballasted surface: a plain colour, with stones in perspective. */
     readonly ballast = lambert(
         'ballast',
         0x706860,
         POLYGON_OFFSET.ballast,
-        widened(this.uniforms),
-        'widened'
+        widenedStones(this.uniforms)
     );
     /** Concrete ties, drawn over a `ballast` mesh's geometry. */
     readonly ballastSleepers = sleeperDecal(this.uniforms, 'ballast', 0xa8a8a0);
@@ -430,10 +562,24 @@ export class TrackMaterials {
         'rails',
         0x6b3a1f,
         POLYGON_OFFSET.rails,
-        runningStrip(0xd0d0d0)
+        runningStrip(this.uniforms, 0xd0d0d0, HIDE_NEAR)
     );
     /** The masts and the contact wire. */
     readonly catenary = lambert('catenary', 0x606060, null);
+    /** Sleepers and slab blocks with a height, in place of the decals. */
+    readonly detailSleepers = lambert(
+        'detailSleepers',
+        0xa8a8a0,
+        POLYGON_OFFSET.sleepers,
+        nearOnly(this.uniforms)
+    );
+    /** Rails with a head, web and foot, in place of `rails`. */
+    readonly detailRails = lambert(
+        'detailRails',
+        0x6b3a1f,
+        POLYGON_OFFSET.rails,
+        runningStrip(this.uniforms, 0xd0d0d0, HIDE_FAR)
+    );
 
     /** Whether the polygon offsets have their factor; unset until `update`. */
     private offsetFactorOn: boolean | undefined;
@@ -469,6 +615,7 @@ export class TrackMaterials {
             u.uPerspective.value = 0;
             u.uMetresPerPixel.value =
                 (camera.top - camera.bottom) / camera.zoom / viewportHeightPx;
+            u.uDetailRadius.value = 0;
             sleepersShown = u.uMetresPerPixel.value < SLEEPER_FADE_END;
             this.setOffsetFactor(false);
         }
@@ -479,6 +626,7 @@ export class TrackMaterials {
     /** Show or hide the rails and catenary. */
     setDetailVisible(visible: boolean): void {
         this.rails.visible = visible;
+        this.detailRails.visible = visible;
         this.catenary.visible = visible;
     }
 
@@ -495,6 +643,8 @@ export class TrackMaterials {
             this.bed,
             this.rails,
             this.catenary,
+            this.detailSleepers,
+            this.detailRails,
         ];
     }
 
