@@ -1,14 +1,16 @@
 import { afterEach, describe, expect, it, spyOn } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Box3, Vector3 } from 'three';
+import { Box3, NotEqualStencilFunc, ReplaceStencilOp, Vector3 } from 'three';
 
 import {
     GROUND_MARGIN,
     GROUND_OPACITY,
     ORBIT_MAX_POLAR,
     createGround,
+    createOpeningMask,
     fitGround,
+    fitOpenings,
     groundRect,
     orbitNearFar,
     orbitPoseFrom,
@@ -168,6 +170,44 @@ describe('the ground', () => {
         expect(ground.visible).toBe(false);
         ground.geometry.dispose();
         material.dispose();
+    });
+
+    it('is left out where the mask of the openings is', () => {
+        const ground = createGround();
+        const mask = createOpeningMask();
+        const { material } = mask;
+        // It only marks its pixels, whatever is in front, and before the ground.
+        expect(material.colorWrite).toBe(false);
+        expect(material.depthWrite).toBe(false);
+        expect(material.depthTest).toBe(false);
+        expect(material.transparent).toBe(false);
+        expect(material.stencilWrite).toBe(true);
+        expect(material.stencilZPass).toBe(ReplaceStencilOp);
+        expect(mask.renderOrder).toBeLessThan(ground.renderOrder);
+        expect(mask.visible).toBe(false);
+        expect(ground.material.stencilWrite).toBe(true);
+        expect(ground.material.stencilFunc).toBe(NotEqualStencilFunc);
+        expect(ground.material.stencilRef).toBe(material.stencilRef);
+
+        fitOpenings(mask, [
+            [0, 10, 5, 10, 5, 20],
+            [0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1],
+        ]);
+        mask.updateMatrixWorld();
+        expect(mask.geometry.getAttribute('position').count).toBe(9);
+        const box = new Box3().setFromObject(mask);
+        // The board's y points down.
+        expect(box.min.toArray()).toEqual([0, -20, -0.02]);
+        expect(box.max.toArray()).toEqual([5, 0, -0.02]);
+        let freed = 0;
+        mask.geometry.addEventListener('dispose', () => freed++);
+        fitOpenings(mask, []);
+        expect(freed).toBe(1);
+        expect(mask.geometry.getAttribute('position').count).toBe(0);
+        for (const { geometry, material } of [ground, mask]) {
+            geometry.dispose();
+            material.dispose();
+        }
     });
 
     it('fits the plane to the rect, just under 0 m', () => {
