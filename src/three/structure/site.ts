@@ -12,6 +12,8 @@ import {
     PARTING,
     ROOM,
     SAME_DECK,
+    TRENCH,
+    TUNNEL,
     VIADUCT_FROM,
     WIDEN_FROM,
 } from './dims.js';
@@ -20,6 +22,7 @@ import {
     type FootingRun,
     footingRuns,
     groundAt,
+    isSunken,
 } from './footing.js';
 
 /** Which side of a track, looking along it from its t = 0. */
@@ -40,6 +43,9 @@ export type Limit = {
 
 /** The deck, or the embankment's level top, at a point of a track. */
 export type Deck = { kind: Footing; top: number; under: number };
+
+/** The space below the ground at a point of a track; no soffit, no roof. */
+export type Cavity = { floor: number; soffit: number | null };
 
 /** How far apart tracks still make a difference to each other (m). */
 const AROUND = 16;
@@ -62,6 +68,8 @@ export class Site {
     private readonly _boxes = new Map<number, FlatBox>();
     private readonly _cells = new Map<string, Set<number>>();
     private readonly _runs = new Map<number, readonly FootingRun[]>();
+    /** The same, but for the roofs under other tracks. */
+    private readonly _bare = new Map<number, readonly FootingRun[]>();
     private readonly _lines = new Map<number, readonly PathPoint[]>();
     private readonly _around = new Map<number, readonly number[]>();
 
@@ -80,6 +88,7 @@ export class Site {
     set ground(ground: TerrainSampler | null) {
         this._ground = ground;
         this._runs.clear();
+        this._bare.clear();
     }
 
     /** The ground's height at a point in scene coordinates. */
@@ -97,26 +106,29 @@ export class Site {
         if (this._ground !== null) return false;
         const { elevation } =
             this.graph.trackCurveManager.getTrackSegmentWithJoints(n)!;
-        return Math.max(elevation.from, elevation.to) < EMBANKMENT_FROM;
+        const { from, to } = elevation;
+        return (
+            Math.max(from, to) < EMBANKMENT_FROM &&
+            !isSunken(Math.min(from, to))
+        );
     }
 
     path(n: number): SegmentPath {
         return this.paths.path(n)!;
     }
 
-    /** What segment `n` stands on, from end to end. */
+    /** What segment `n` stands on or runs in, from end to end. */
     runs(n: number): readonly FootingRun[] {
         let runs = this._runs.get(n);
         if (runs === undefined) {
-            runs = footingRuns(this.path(n), this._ground);
+            runs = this._roofed(n, this._bareRuns(n));
             this._runs.set(n, runs);
         }
         return runs;
     }
 
     footing(n: number, s: number): Footing {
-        const runs = this.runs(n);
-        return (runs.find(({ to }) => s <= to) ?? runs[runs.length - 1]!).kind;
+        return kindAt(this.runs(n), s);
     }
 
     /** How far the ballast or the slab goes down from the track's height. */
@@ -131,6 +143,33 @@ export class Site {
         const kind = this.footing(n, p.s);
         const top = p.z - this.trackDepth(n);
         return { kind, top, under: top - this._girder(n, p, top) };
+    }
+
+    /**
+     * The space that segment `n` runs in at `p`, if that is as `kind` says:
+     * by default, as its footing does.
+     */
+    cavity(n: number, p: PathPoint, kind = this.footing(n, p.s)): Cavity {
+        const floor = p.z - TRENCH.floor;
+        if (kind !== 'tunnel') return { floor, soffit: null };
+        let soffit = p.z + this._clearance(n);
+        const { half, wall } = TRENCH;
+        for (const { q, m } of this._over(n, p)) {
+            // Its floor may be over any of this track's roof, from here on.
+            const beside = q.away - 2 * half - wall;
+            const crosses = Math.abs(p.hx * q.hy - p.hy * q.hx) > ALONGSIDE;
+            if (!crosses && q.z - p.z < CLEAR_ABOVE) continue;
+            if (this._bareFooting(m, q.s) === 'viaduct') continue;
+            soffit = Math.min(
+                soffit,
+                Math.max(
+                    p.z + TUNNEL.lowest,
+                    q.z - TRENCH.floor - TUNNEL.roof
+                ) +
+                    Math.max(0, beside) * TUNNEL.rises
+            );
+        }
+        return { floor, soffit };
     }
 
     /** The segments that are near segment `n`, by their boxes. */
@@ -258,13 +297,94 @@ export class Site {
         for (const n of moved) {
             look(n);
             this._take(n);
-            this._runs.delete(n);
+            this._bare.delete(n);
             this._lines.delete(n);
         }
         for (const n of moved) this._put(n);
         for (const n of moved) look(n);
-        for (const n of touched) this._around.delete(n);
+        for (const n of touched) {
+            this._around.delete(n);
+            this._runs.delete(n);
+        }
         return touched;
+    }
+
+    private _bareRuns(n: number): readonly FootingRun[] {
+        let runs = this._bare.get(n);
+        if (runs === undefined) {
+            const roofFrom = this._clearance(n) + TUNNEL.roof;
+            runs = footingRuns(this.path(n), this._ground, roofFrom);
+            this._bare.set(n, runs);
+        }
+        return runs;
+    }
+
+    private _bareFooting(n: number, s: number): Footing {
+        return kindAt(this._bareRuns(n), s);
+    }
+
+    /** How high a tunnel's roof is over the ballast. */
+    private _clearance(n: number): number {
+        const { electrified } =
+            this.graph.trackCurveManager.getTrackSegmentWithJoints(n)!;
+        return electrified ? TUNNEL.wired : TUNNEL.clear;
+    }
+
+    /** Where the tracks well above segment `n` are nearest to `p` on it. */
+    private *_over(n: number, p: PathPoint): Generator<{ q: Near; m: number }> {
+        for (const m of this.around(n)) {
+            const line = this._line(m);
+            const highest = Math.max(line[0]!.z, line[line.length - 1]!.z);
+            if (highest <= p.z + PARTING) continue;
+            const q = this.nearest(m, p.x, p.y);
+            if (q.z > p.z + PARTING) yield { q, m };
+        }
+    }
+
+    /** `runs` of segment `n`, with its cuttings roofed under other tracks. */
+    private _roofed(
+        n: number,
+        runs: readonly FootingRun[]
+    ): readonly FootingRun[] {
+        if (!runs.some(({ kind }) => kind === 'cutting')) return runs;
+        const path = this.path(n);
+        const roofed = (s: number) => {
+            for (const { q, m } of this._over(n, path.at(s))) {
+                if (q.away >= TUNNEL.under) continue;
+                if (this._bareFooting(m, q.s) !== 'viaduct') return true;
+            }
+            return false;
+        };
+        const found: FootingRun[] = [];
+        const add = (kind: Footing, from: number, to: number) => {
+            const last = found[found.length - 1];
+            if (last?.kind === kind) last.to = to;
+            else if (to > from) found.push({ kind, from, to });
+        };
+        for (const { kind, from, to } of runs) {
+            if (kind !== 'cutting') {
+                add(kind, from, to);
+                continue;
+            }
+            const steps = Math.max(1, Math.ceil(to - from));
+            let start = from;
+            let was = roofed(from);
+            for (let i = 1; i <= steps; i++) {
+                const s = from + ((to - from) * i) / steps;
+                const is = roofed(s);
+                if (is === was) continue;
+                let [a, b] = [from + ((to - from) * (i - 1)) / steps, s];
+                while (b - a > 0.005) {
+                    const middle = (a + b) / 2;
+                    if (roofed(middle) === was) a = middle;
+                    else b = middle;
+                }
+                add(was ? 'tunnel' : 'cutting', start, b);
+                [start, was] = [b, is];
+            }
+            add(was ? 'tunnel' : 'cutting', start, to);
+        }
+        return found;
     }
 
     /** How far out along (nx, ny) from `p` segment `n` is as near as `p` is. */
@@ -388,6 +508,11 @@ export class Site {
             if (inside.size === 0) this._cells.delete(cell);
         }
     }
+}
+
+/** The kind of the run that `s` is in. */
+function kindAt(runs: readonly FootingRun[], s: number): Footing {
+    return (runs.find(({ to }) => s <= to) ?? runs[runs.length - 1]!).kind;
 }
 
 function* cellsOf({ min, max }: FlatBox): Generator<string> {

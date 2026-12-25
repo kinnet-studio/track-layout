@@ -45,7 +45,7 @@ export function stretchesOf(site: Site, n: number): Stretch[] {
     const stretches: Stretch[] = [];
     runs.forEach((run, i) => {
         const { kind } = run;
-        if (kind === 'ground') return;
+        if (kind !== 'viaduct' && kind !== 'embankment') return;
         const first = i === 0;
         const last = i === runs.length - 1;
         const stops: Ends = {
