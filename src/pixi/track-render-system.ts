@@ -21,6 +21,7 @@ import {
     TrackSegmentWithCollision,
 } from '../index.js';
 import type { SegmentStyleChange, TrackLineStyle } from '../index.js';
+import { derivativeAlong, pointAlong } from '../shared/along-curve.js';
 import { ballastHalfWidth } from './geometry-utils.js';
 import type { LayerHost } from './layer-host.js';
 import {
@@ -312,7 +313,7 @@ export class TrackRenderSystem {
 
     /** Maps each draw data key to its elevation band index (rebuilt on every reindex). */
     private _drawDataBandMap: Map<string, number> = new Map();
-    /** Whether pieces were removed since the last reindex; see {@link _reindexSoon}. */
+    /** Whether pieces were added or removed since the last reindex; see {@link _reindexSoon}. */
     private _reindexDue = false;
 
     /** Keys of preview drawables (ephemeral, re-created on each preview change). */
@@ -830,43 +831,27 @@ export class TrackRenderSystem {
         }
 
         for (const key of this._drawableKeys) {
-            const container = this._worldRenderSystem.getDrawable(key);
-            if (container !== undefined) {
-                container.visible = detailed;
-            }
+            this._showDetailed(key, detailed);
         }
+    }
 
-        for (const [, railContainer] of this._offsetRailMap) {
-            railContainer.visible = detailed;
-        }
-
-        for (const [, catenaryContainer] of this._catenaryMap) {
-            catenaryContainer.visible = detailed;
-        }
-
-        for (const [, record] of this._shadowRecords) {
-            record.mesh.visible = detailed;
-        }
-
-        for (const [, bedMesh] of this._bedMeshMap) {
-            bedMesh.visible = detailed;
-        }
-
-        // Tunnel meshes (cutting walls/covers, tunnel walls/ceiling): only when zoomed in
-        for (const [, g] of this._cuttingMap) {
-            g.visible = detailed;
-        }
-
-        for (const [, g] of this._cuttingCoverMap) {
-            g.visible = detailed;
-        }
-
-        for (const [, g] of this._tunnelWallMap) {
-            g.visible = detailed;
-        }
-
-        for (const [, g] of this._tunnelCeilingMap) {
-            g.visible = detailed;
+    /**
+     * Shows or hides what `detailed` draws for the piece `key`: ballast,
+     * rails, bed, shadow, catenary, and its tunnel and cuttings.
+     */
+    private _showDetailed(key: string, shown: boolean): void {
+        for (const drawing of [
+            this._worldRenderSystem.getDrawable(key),
+            this._offsetRailMap.get(key),
+            this._catenaryMap.get(key),
+            this._shadowRecords.get(key)?.mesh,
+            this._bedMeshMap.get(key),
+            this._cuttingMap.get(key),
+            this._cuttingCoverMap.get(key),
+            this._tunnelWallMap.get(key),
+            this._tunnelCeilingMap.get(key),
+        ]) {
+            if (drawing !== undefined) drawing.visible = shown;
         }
     }
 
@@ -1855,8 +1840,8 @@ export class TrackRenderSystem {
 
         for (let i = 0; i <= poleCount; i++) {
             const t = poleCount === 0 ? 0.5 : i / poleCount;
-            const point = curve.getPointbyPercentage(t);
-            const derivative = curve.derivativeByPercentage(t);
+            const point = pointAlong(curve, t);
+            const derivative = derivativeAlong(curve, t);
             const tangent = PointCal.unitVector(derivative);
             // Normal perpendicular to track.
             const nx = -tangent.y;
@@ -1888,7 +1873,7 @@ export class TrackRenderSystem {
             const p =
                 i === wireSteps
                     ? controlPoints[controlPoints.length - 1]
-                    : curve.getPointbyPercentage(t);
+                    : pointAlong(curve, t);
             g.lineTo(p.x, p.y);
         }
         g.stroke({ color: 0x505050, width: 0.04 });
@@ -2006,8 +1991,8 @@ export class TrackRenderSystem {
         drawData: TrackSegmentDrawData
     ): { bandIndex: number } | null {
         const { curve, elevation } = drawData;
-        const startPoint = curve.getPointbyPercentage(0);
-        const endPoint = curve.getPointbyPercentage(1);
+        const startPoint = pointAlong(curve, 0);
+        const endPoint = pointAlong(curve, 1);
         const startTerrainH =
             this._terrainData?.getHeight(startPoint.x, startPoint.y) ?? 0;
         const endTerrainH =
@@ -2052,10 +2037,8 @@ export class TrackRenderSystem {
 
         for (let i = 0; i <= steps; i++) {
             const t = i / steps;
-            const point = curve.getPointbyPercentage(t);
-            const tangent = PointCal.unitVector(
-                curve.derivativeByPercentage(t)
-            );
+            const point = pointAlong(curve, t);
+            const tangent = PointCal.unitVector(derivativeAlong(curve, t));
             const nx = -tangent.y;
             const ny = tangent.x;
 
@@ -2124,10 +2107,8 @@ export class TrackRenderSystem {
 
         for (let i = 0; i <= steps; i++) {
             const t = i / steps;
-            const point = curve.getPointbyPercentage(t);
-            const tangent = PointCal.unitVector(
-                curve.derivativeByPercentage(t)
-            );
+            const point = pointAlong(curve, t);
+            const tangent = PointCal.unitVector(derivativeAlong(curve, t));
             const nx = -tangent.y;
             const ny = tangent.x;
 
@@ -2300,16 +2281,15 @@ export class TrackRenderSystem {
                     ? startPoint
                     : i === steps
                       ? endPoint
-                      : curve.getPointbyPercentage(t);
-            const derivative = curve.derivativeByPercentage(t);
+                      : pointAlong(curve, t);
+            const derivative = derivativeAlong(curve, t);
             const tangent = PointCal.unitVector(derivative);
             const nx = -tangent.y;
             const ny = tangent.x;
 
             if (i > 0) {
                 const prevT = (i - 1) / steps;
-                const prev =
-                    i === 1 ? startPoint : curve.getPointbyPercentage(prevT);
+                const prev = i === 1 ? startPoint : pointAlong(curve, prevT);
                 const dx = point.x - prev.x;
                 const dy = point.y - prev.y;
                 arcLen += Math.sqrt(dx * dx + dy * dy);
@@ -2511,16 +2491,15 @@ export class TrackRenderSystem {
                     ? startPoint
                     : i === steps
                       ? endPoint
-                      : curve.getPointbyPercentage(t);
-            const derivative = curve.derivativeByPercentage(t);
+                      : pointAlong(curve, t);
+            const derivative = derivativeAlong(curve, t);
             const tangent = PointCal.unitVector(derivative);
             const nx = -tangent.y;
             const ny = tangent.x;
 
             if (i > 0) {
                 const prevT = (i - 1) / steps;
-                const prev =
-                    i === 1 ? startPoint : curve.getPointbyPercentage(prevT);
+                const prev = i === 1 ? startPoint : pointAlong(curve, prevT);
                 const dx = point.x - prev.x;
                 const dy = point.y - prev.y;
                 arcLen += Math.sqrt(dx * dx + dy * dy);
@@ -2724,16 +2703,15 @@ export class TrackRenderSystem {
                     ? startPoint
                     : i === steps
                       ? endPoint
-                      : curve.getPointbyPercentage(t);
-            const derivative = curve.derivativeByPercentage(t);
+                      : pointAlong(curve, t);
+            const derivative = derivativeAlong(curve, t);
             const tangent = PointCal.unitVector(derivative);
             const nx = -tangent.y;
             const ny = tangent.x;
 
             if (i > 0) {
                 const prevT = (i - 1) / steps;
-                const prev =
-                    i === 1 ? startPoint : curve.getPointbyPercentage(prevT);
+                const prev = i === 1 ? startPoint : pointAlong(curve, prevT);
                 const dx = point.x - prev.x;
                 const dy = point.y - prev.y;
                 arcLen += Math.sqrt(dx * dx + dy * dy);
@@ -2807,10 +2785,8 @@ export class TrackRenderSystem {
                     ? startPoint
                     : i === steps
                       ? endPoint
-                      : curve.getPointbyPercentage(t);
-            const tangent = PointCal.unitVector(
-                curve.derivativeByPercentage(t)
-            );
+                      : pointAlong(curve, t);
+            const tangent = PointCal.unitVector(derivativeAlong(curve, t));
             const nx = -tangent.y;
             const ny = tangent.x;
 
@@ -2891,8 +2867,8 @@ export class TrackRenderSystem {
                     ? startPoint
                     : i === steps
                       ? endPoint
-                      : curve.getPointbyPercentage(t);
-            const derivative = curve.derivativeByPercentage(t);
+                      : pointAlong(curve, t);
+            const derivative = derivativeAlong(curve, t);
             const tangent = PointCal.unitVector(derivative);
             const nx = -tangent.y;
             const ny = tangent.x;
@@ -3017,8 +2993,8 @@ export class TrackRenderSystem {
         // from the surface. The indicator is placed at the terrain surface band.
         {
             const curve = trackSegment.curve;
-            const startPoint = curve.getPointbyPercentage(0);
-            const endPoint = curve.getPointbyPercentage(1);
+            const startPoint = pointAlong(curve, 0);
+            const endPoint = pointAlong(curve, 1);
             const startTerrainH =
                 this._terrainData?.getHeight(startPoint.x, startPoint.y) ?? 0;
             const endTerrainH =
@@ -3041,11 +3017,11 @@ export class TrackRenderSystem {
                     const tEnd = segEnd / totalLen;
                     const steps = Math.max(2, Math.ceil((segEnd - dist) / 1));
 
-                    const p0 = curve.getPointbyPercentage(tStart);
+                    const p0 = pointAlong(curve, tStart);
                     undergroundGraphics.moveTo(p0.x, p0.y);
                     for (let s = 1; s <= steps; s++) {
                         const t = tStart + (tEnd - tStart) * (s / steps);
-                        const p = curve.getPointbyPercentage(t);
+                        const p = pointAlong(curve, t);
                         undergroundGraphics.lineTo(p.x, p.y);
                     }
 
@@ -3084,12 +3060,8 @@ export class TrackRenderSystem {
             negativeOffsets: Point[];
         })[]
     ) {
-        // The line styles draw whole segments in _onAddTrackSegment; the
-        // pieces only need their bands recorded.
-        if (this._renderStyle !== 'detailed') {
-            this._reindexDrawData();
-            return;
-        }
+        this._reindexSoon();
+        const { detailed } = this._laidTrackShown(this._camera.zoomLevel);
 
         drawDataList.forEach(drawData => {
             const key = JSON.stringify({
@@ -3097,6 +3069,17 @@ export class TrackRenderSystem {
                     drawData.originalTrackSegment.trackSegmentNumber,
                 tValInterval: drawData.originalTrackSegment.tValInterval,
             });
+            const height = Math.max(
+                drawData.elevation.from,
+                drawData.elevation.to
+            );
+            const bandIndex =
+                this._worldRenderSystem.getElevationBandIndex(height);
+            this._drawDataBandMap.set(key, bandIndex);
+
+            // The line styles draw whole segments in _onAddTrackSegment; the
+            // pieces only need their bands recorded.
+            if (this._renderStyle !== 'detailed') return;
 
             const segmentsContainer = new Container();
 
@@ -3220,14 +3203,6 @@ export class TrackRenderSystem {
 
             this._drawableKeys.add(key);
 
-            // Determine band index for this segment.
-            const height = Math.max(
-                drawData.elevation.from,
-                drawData.elevation.to
-            );
-            const bandIndex =
-                this._worldRenderSystem.getElevationBandIndex(height);
-
             this._worldRenderSystem.addToBand(
                 key,
                 segmentsContainer,
@@ -3307,16 +3282,15 @@ export class TrackRenderSystem {
                 );
                 this._tunnelCeilingMap.set(key, tunnelCeiling);
             }
-        });
 
-        this._reindexDrawData();
-        this._applyZoomLod(this._camera.zoomLevel);
+            this._showDetailed(key, detailed);
+        });
     }
 
     /**
      * Reindexes once the running code is done, so before the next frame. Many
-     * segments are removed one by one: renumbering all that are left after
-     * each would take time with the square of their number.
+     * segments are added or removed one by one: renumbering all there are
+     * after each would take time with the square of their number.
      */
     private _reindexSoon() {
         if (this._reindexDue) {
@@ -3507,8 +3481,8 @@ export class TrackRenderSystem {
 
         for (let i = 0; i <= poleCount; i++) {
             const t = poleCount === 0 ? 0.5 : i / poleCount;
-            const point = curve.getPointbyPercentage(t);
-            const derivative = curve.derivativeByPercentage(t);
+            const point = pointAlong(curve, t);
+            const derivative = derivativeAlong(curve, t);
             const tangent = PointCal.unitVector(derivative);
             const nx = -tangent.y;
             const ny = tangent.x;
@@ -3530,7 +3504,7 @@ export class TrackRenderSystem {
         g.moveTo(first.x, first.y);
         for (let i = 1; i <= wireSteps; i++) {
             const t = i / wireSteps;
-            const p = curve.getPointbyPercentage(t);
+            const p = pointAlong(curve, t);
             g.lineTo(p.x, p.y);
         }
         g.stroke({ color: 0x43a047, width: 0.05, alpha: 0.5 });
@@ -4006,7 +3980,7 @@ const cutBezierCurveIntoEqualSegments = (
     const steps = Math.ceil(curve.fullLength / length);
     for (let i = 0; i <= steps; i++) {
         const percentage = i / steps;
-        const point = curve.getPointbyPercentage(percentage);
+        const point = pointAlong(curve, percentage);
         const elevation =
             segmentElevation.from +
             (segmentElevation.to - segmentElevation.from) * percentage;
