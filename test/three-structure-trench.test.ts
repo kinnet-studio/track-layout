@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { DoubleSide, Mesh, MeshBasicMaterial, Raycaster, Vector3 } from 'three';
 
 import type { TerrainSampler } from '../src/shared/terrain.js';
+import { trenchSide } from '../src/three/structure/sides.js';
 import { TrackGraph } from '../src/tracks/track.js';
 import { Layer } from './junction-layouts.js';
 import {
@@ -92,9 +93,14 @@ const WAYS: readonly Vec[] = [
 
 /**
  * Checks that all sunken track has a floor to be seen from above, room for its
- * trains, and walls all round: and a roof, in a tunnel.
+ * trains, and walls all round: and a roof, in a tunnel. Among track at `other`
+ * heights that is only as far as a side is its own.
  */
-function checkTrenches({ site, look, seen, back, solid }: All, step = 0.93) {
+function checkTrenches(
+    { site, look, seen, back, solid }: All,
+    step = 0.93,
+    other = false
+) {
     const wrong: string[] = [];
     for (const which of ['fine', 'plain'] as const) {
         // The plain one has the same sides, by fewer stations.
@@ -115,18 +121,32 @@ function checkTrenches({ site, look, seen, back, solid }: All, step = 0.93) {
                     by => site.footing(n, s + by) === 'ground'
                 );
                 const floor = p.z - site.trackDepth(n);
+                const own = (out: number) => {
+                    if (!other) return true;
+                    const hand = out < 0 ? -1 : 1;
+                    const { reach } = trenchSide(site, n, p, hand, kind);
+                    if (Math.abs(out) > reach - 0.1) return false;
+                    // Where there is no room for both, each has the least.
+                    const [x, y] = [p.x - p.hy * out, p.y + p.hx * out];
+                    return site.around(n).every(m => {
+                        const q = site.nearest(m, x, y);
+                        return q.z - p.z > 4.6 || q.away > 1.8;
+                    });
+                };
                 for (const out of [-2.2, -1.57, -0.53, 0.01, 0.47, 1.6, 2.2]) {
-                    if (headwall(site, n, s, out)) continue;
+                    if (!own(out) || headwall(site, n, s, out)) continue;
                     const x = p.x - p.hy * out;
                     const y = p.y + p.hx * out;
-                    const down = look([x, y, 30], DOWN, which);
+                    // A viaduct may be over it, high enough.
+                    const from = other ? p.z + 4.4 : 30;
+                    const down = look([x, y, from], DOWN, which);
                     if (down === null) wrong.push(`${at} out ${out}: a hole`);
                     else if (Math.abs(down - floor) > 0.1)
                         wrong.push(`${at} out ${out}: ${down - floor} up`);
                 }
                 // Room for a train, up to the next place that is looked at.
                 const ahead = Math.min(every, path.length - s - 0.05);
-                for (const out of [-1.4, 0, 1.4]) {
+                for (const out of [-1.4, 0, 1.4].filter(own)) {
                     for (const up of [0.6, 2, 4.2]) {
                         const free = seen(
                             n,
@@ -210,6 +230,57 @@ describe('a portal among other tracks', () => {
             straight(layer, 0, 120, 4, [0, 0]);
             const hill = { getHeight: (x: number) => 1 + Math.max(0, x) / 9 };
             checkTrenches(build(hill), 0.57);
+        });
+    }
+});
+
+describe('a cutting among track at other heights', () => {
+    for (const backwards of [false, true]) {
+        const laid = backwards ? ', laid the other way' : '';
+        for (const ground of [null, { getHeight: () => 0 }]) {
+            const where = ground ? 'terrain' : 'level ground';
+            it(`goes down beside track that climbs, on ${where}${laid}`, () => {
+                const layer = new Layer(graph, { backwards, turn: 0.4 });
+                straight(layer, 0, 140, 0, [0, -4.2]);
+                straight(layer, 0, 140, 4, [0, 4.2]);
+                checkTrenches(build(ground), 0.57, true);
+            });
+
+            it(`is a turnout's branch, the other going up, on ${where}${laid}`, () => {
+                const layer = new Layer(graph, { backwards, turn: 0.4 });
+                straight(layer, -40, 0, 0, [0, 0]);
+                straight(layer, 0, 140, 0, [0, -4.2]);
+                arc(layer, [0, 0], 0, 200, 0.5, [0, 3]);
+                checkTrenches(build(ground), 0.57, true);
+            });
+
+            it(`goes under track at a slight angle, on ${where}${laid}`, () => {
+                for (const angle of [0.17, 0.35, 0.49]) {
+                    graph = new TrackGraph();
+                    const layer = new Layer(graph, { backwards, turn: 0.4 });
+                    straight(layer, 0, 160, 0, [-4.95, -4.95]);
+                    const [x, y] = [70 * Math.cos(angle), 70 * Math.sin(angle)];
+                    layer.segment(
+                        [80 - x, -y],
+                        angle,
+                        [80 + x, y],
+                        angle,
+                        [0, 0]
+                    );
+                    checkTrenches(build(ground), 0.57, true);
+                }
+            });
+        }
+
+        it(`dips where two segments meet${laid}`, () => {
+            const layer = new Layer(graph, { backwards, turn: 0.4 });
+            straight(layer, 0, 100, 0, [0, -5]);
+            straight(layer, 100, 200, 0, [-5, 0]);
+            const all = build();
+            for (const n of graph.trackCurveManager.livingEntities)
+                for (const { kind } of all.site.runs(n))
+                    expect(kind).not.toBe('tunnel');
+            checkTrenches(all, 0.57);
         });
     }
 });

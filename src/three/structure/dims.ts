@@ -111,6 +111,8 @@ export const TRENCH = {
     kerb: 0.3,
     /** How far it goes on past the end of a track. */
     pastEnd: 1,
+    /** Ground that falls more than this for each metre across is a cliff. */
+    cliff: 2,
 };
 
 export const TUNNEL = {
@@ -123,8 +125,8 @@ export const TUNNEL = {
     lowest: 3,
     rises: 1 / 4,
     /**
-     * Track this near a cutting's, and well above it, needs a roof under it; on
-     * an embankment, as near as its slopes come.
+     * Track that crosses this near over a cutting needs a roof under it; on an
+     * embankment, as near as its slopes come.
      */
     under: 3,
     /** The most a headwall stands up over the roof. */

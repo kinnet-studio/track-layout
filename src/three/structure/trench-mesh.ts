@@ -221,8 +221,7 @@ function moved(station: TrenchStation, by: number): TrenchStation {
 
 /** How high a wall `out` from `p` goes, with its kerb. */
 function heightAt(site: Site, p: PathPoint, hand: Hand, out: number): number {
-    const [x, y] = beside(p, hand, out, 0);
-    return site.groundAt(x, y) + TRENCH.kerb;
+    return site.groundBeside(p, hand * out) + TRENCH.kerb;
 }
 
 /** What closes one end of a stretch; `way` is on along the track, or back. */

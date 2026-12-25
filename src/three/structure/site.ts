@@ -16,6 +16,7 @@ import {
     PARTING,
     ROOM,
     SAME_DECK,
+    SHORT_RUN,
     TRENCH,
     TUNNEL,
     VIADUCT_FROM,
@@ -27,6 +28,7 @@ import {
     footingRuns,
     groundAt,
     isSunken,
+    joined,
 } from './footing.js';
 
 /** Which side of a track, looking along it from its t = 0. */
@@ -51,6 +53,12 @@ export type Deck = { kind: Footing; top: number; under: number };
 /** The space below the ground at a point of a track; no soffit, no roof. */
 export type Cavity = { floor: number; soffit: number | null };
 
+/**
+ * The roof that a track over another needs: if the middles are nearer than
+ * `within`, and how high.
+ */
+type Roof = { within: number; soffit: number };
+
 /** How far apart tracks still make a difference to each other (m). */
 const AROUND = 16;
 /** How far an edit to a track reaches: to what is around what is around it (m). */
@@ -61,6 +69,9 @@ const CELL = 64;
 const SAMPLE_ERROR = 0.01;
 /** Track that is nearer by no more than this isn't: it only carries on (m). */
 const TOUCH = 0.01;
+/** The most that a cutting's wall goes up: what any ground but a cliff needs. */
+const HIGHEST =
+    TUNNEL.wired + TUNNEL.roof + 2 * TRENCH.cliff * (TRENCH.half + TRENCH.wall);
 
 /**
  * The tracks and the ground as the structures see them: what each segment
@@ -74,6 +85,8 @@ export class Site {
     private readonly _runs = new Map<number, readonly FootingRun[]>();
     /** The same, but for the roofs under other tracks. */
     private readonly _bare = new Map<number, readonly FootingRun[]>();
+    /** And with no regard to what is past the segment's ends. */
+    private readonly _alone = new Map<number, readonly FootingRun[]>();
     private readonly _lines = new Map<number, readonly PathPoint[]>();
     private readonly _around = new Map<number, readonly number[]>();
 
@@ -93,11 +106,18 @@ export class Site {
         this._ground = ground;
         this._runs.clear();
         this._bare.clear();
+        this._alone.clear();
     }
 
     /** The ground's height at a point in scene coordinates. */
     groundAt(x: number, y: number): number {
         return groundAt(this._ground, x, y);
+    }
+
+    /** The ground's height `out` to the left of `p`, as far as a wall goes up. */
+    groundBeside(p: PathPoint, out: number): number {
+        const ground = this.groundAt(p.x - p.hy * out, p.y + p.hx * out);
+        return Math.min(ground, p.z + HIGHEST);
     }
 
     /** How far an embankment's slopes go on into the ground, if it's uneven. */
@@ -164,24 +184,14 @@ export class Site {
         let soffit = p.z + this._clearance(n);
         const { half, wall } = TRENCH;
         for (const { q, m } of this._over(n, p)) {
+            const roof = this._roofUnder(p, q, m);
+            if (roof === null) continue;
             // Its floor may be over any of this track's roof, from here on.
-            const beside = q.away - 2 * half - wall;
-            const crosses = Math.abs(p.hx * q.hy - p.hy * q.hx) > ALONGSIDE;
-            if (!crosses && q.z - p.z < CLEAR_ABOVE) continue;
-            const over = this._bareFooting(m, q.s);
-            if (over === 'viaduct') continue;
-            let under = q.z - this.trackDepth(m) - TUNNEL.roof;
-            // An embankment goes down to the ground, or into it.
-            if (over === 'embankment') {
-                const down = Math.max(TUNNEL.roof, this.intoGround);
-                under = Math.min(under, this.groundAt(p.x, p.y) - down);
-            }
-            soffit = Math.min(
-                soffit,
-                Math.max(p.z + TUNNEL.lowest, under) +
-                    Math.max(0, beside) * TUNNEL.rises
-            );
+            const beside = Math.max(0, q.away - 2 * half - wall);
+            soffit = Math.min(soffit, roof.soffit + beside * TUNNEL.rises);
         }
+        // A close crossing leaves too little room, but the roof stays below.
+        soffit = Math.min(soffit, this.groundAt(p.x, p.y));
         return { floor, soffit };
     }
 
@@ -316,12 +326,7 @@ export class Site {
                 if (Math.abs(p.hx * q.hy - p.hy * q.hx) > ALONGSIDE) continue;
             }
             const level = same || (d < DECK.least && apart <= PARTING);
-            let at = d;
-            if (!level) {
-                at = Math.max(d, DECK.least);
-                const clear = (apart - WIDEN_FROM) / (CLEAR_ABOVE - WIDEN_FROM);
-                at += Math.max(0, DECK.half - at) * Math.max(0, clear);
-            }
+            const at = level ? d : reachBeside(d, apart);
             if (found === null || at < found.at)
                 found = { at, segment, s: q.s, level };
         }
@@ -344,7 +349,7 @@ export class Site {
         for (const n of moved) {
             look(n);
             this._take(n);
-            this._bare.delete(n);
+            this._alone.delete(n);
             this._lines.delete(n);
         }
         for (const n of moved) this._put(n);
@@ -352,6 +357,7 @@ export class Site {
         for (const n of touched) {
             this._around.delete(n);
             this._runs.delete(n);
+            this._bare.delete(n);
         }
         return touched;
     }
@@ -359,11 +365,70 @@ export class Site {
     private _bareRuns(n: number): readonly FootingRun[] {
         let runs = this._bare.get(n);
         if (runs === undefined) {
-            const roofFrom = this._clearance(n) + TUNNEL.roof;
-            runs = footingRuns(this.path(n), this._ground, roofFrom);
+            const alone = this._runsAlone(n);
+            runs = joined(
+                alone.map((run, i) =>
+                    run.kind === 'tunnel' && this._isShort(n, i)
+                        ? { ...run, kind: 'cutting' }
+                        : run
+                )
+            );
             this._bare.set(n, runs);
         }
         return runs;
+    }
+
+    private _runsAlone(n: number): readonly FootingRun[] {
+        let runs = this._alone.get(n);
+        if (runs === undefined) {
+            const roofFrom = this._clearance(n) + TUNNEL.roof;
+            runs = footingRuns(this.path(n), this._ground, roofFrom);
+            this._alone.set(n, runs);
+        }
+        return runs;
+    }
+
+    /**
+     * Whether the tunnel that run `i` of segment `n` is part of is a short one
+     * between cuttings, with all of it that is past the segment's ends.
+     */
+    private _isShort(n: number, i: number): boolean {
+        const parts = [{ n, i }];
+        let length = 0;
+        // This goes on to the parts that it finds on the way.
+        for (const part of parts) {
+            const runs = this._runsAlone(part.n);
+            const { from, to } = runs[part.i]!;
+            length += to - from;
+            if (length >= SHORT_RUN) return false;
+            const { t0Joint, t1Joint } =
+                this.graph.trackCurveManager.getTrackSegmentWithJoints(part.n)!;
+            for (const [next, joint] of [
+                [part.i - 1, t0Joint],
+                [part.i + 1, t1Joint],
+            ] as const) {
+                if (runs[next] !== undefined) {
+                    if (runs[next].kind !== 'cutting') return false;
+                    continue;
+                }
+                const beyond = farSide(this.graph, joint, part.n);
+                if (beyond.length === 0) return false;
+                for (const m of beyond) {
+                    const others = this._runsAlone(m);
+                    const starts =
+                        this.graph.trackCurveManager.getTrackSegmentWithJoints(
+                            m
+                        )!.t0Joint === joint;
+                    const k = starts ? 0 : others.length - 1;
+                    const { kind } = others[k]!;
+                    if (kind === 'cutting') continue;
+                    if (kind !== 'tunnel') return false;
+                    if (!parts.some(p => p.n === m && p.i === k))
+                        parts.push({ n: m, i: k });
+                }
+            }
+        }
+        return true;
     }
 
     private _bareFooting(n: number, s: number): Footing {
@@ -397,8 +462,10 @@ export class Site {
         const path = this.path(n);
         const roofed = (s: number) => {
             const p = path.at(s);
-            for (const { q, m } of this._over(n, p))
-                if (q.away < this._needsRoof(p, q, m)) return true;
+            for (const { q, m } of this._over(n, p)) {
+                const roof = this._roofUnder(p, q, m);
+                if (roof !== null && q.away < roof.within) return true;
+            }
             return false;
         };
         const found: FootingRun[] = [];
@@ -433,24 +500,46 @@ export class Site {
         return found;
     }
 
-    /**
-     * How near `p`, on a cutting's track, segment `m` has to be where it is
-     * well above at `q` for the cutting to need a roof.
-     */
-    private _needsRoof(p: PathPoint, q: Near, m: number): number {
+    /** The roof that a track at `p` needs for segment `m`, well above at `q`. */
+    private _roofUnder(p: PathPoint, q: Near, m: number): Roof | null {
         const kind = this._bareFooting(m, q.s);
-        if (kind === 'viaduct') return 0;
-        let reach = TUNNEL.under;
-        if (kind === 'embankment') {
-            const top = q.z - this.trackDepth(m);
-            const high = top - this.groundAt(p.x, p.y) + this.intoGround;
-            const slope = EMBANKMENT.half + high * EMBANKMENT.slope;
-            reach = Math.max(reach, slope + TRENCH.wall);
-        }
-        // Askew, it is nearer at one of the walls.
+        if (kind === 'viaduct') return null;
+        const bank = kind === 'embankment';
+        const apart = q.z - p.z;
+        const ground = this.groundAt(p.x, p.y);
+        const floor = q.z - this.trackDepth(m);
         const crosses = Math.abs(p.hx * q.hy - p.hy * q.hx) > ALONGSIDE;
-        const askew = crosses ? Math.abs(p.hx * q.hx + p.hy * q.hy) : 0;
-        return reach + askew * (TRENCH.half + TRENCH.wall);
+        let { under: within } = TUNNEL;
+        if (crosses) {
+            // Askew, it is nearer at one of the walls.
+            const askew = Math.abs(p.hx * q.hx + p.hy * q.hy);
+            within += askew * (TRENCH.half + TRENCH.wall);
+        } else {
+            // As far as what it lies on would be out over the wall.
+            const { shoulder, slope } = this.ballast(m);
+            const wall = reachBeside(0, apart);
+            const near = apart < CLEAR_ABOVE;
+            within =
+                Math.min(TRENCH.half, wall) +
+                (bank && near ? wall : shoulder + slope);
+            // Else there is a wall between the two, and no need for a roof.
+            const deep = ground - p.z > TUNNEL.lowest - TOUCH;
+            if (near && !(deep && q.away < within)) return null;
+        }
+        let under = floor - TUNNEL.roof;
+        // An embankment goes down to the ground, or into it.
+        if (bank) {
+            under = Math.min(
+                under,
+                ground - Math.max(TUNNEL.roof, this.intoGround)
+            );
+            if (crosses || apart >= CLEAR_ABOVE) {
+                const high = floor - ground + this.intoGround;
+                const slopes = EMBANKMENT.half + high * EMBANKMENT.slope;
+                within += Math.max(0, slopes + TRENCH.wall - TUNNEL.under);
+            }
+        }
+        return { within, soffit: Math.max(p.z + TUNNEL.lowest, under) };
     }
 
     /** How far out along (nx, ny) from `p` segment `n` is as near as `p` is. */
@@ -574,6 +663,17 @@ export class Site {
             if (inside.size === 0) this._cells.delete(cell);
         }
     }
+}
+
+/**
+ * How far a track's side reaches, with another `apart` in height alongside: up
+ * to halfway, at `d`, but wide enough for its trains.
+ */
+function reachBeside(d: number, apart: number): number {
+    const least = Math.max(d, DECK.least);
+    const clear = (apart - WIDEN_FROM) / (CLEAR_ABOVE - WIDEN_FROM);
+    const wider = Math.max(0, DECK.half - least);
+    return least + wider * Math.min(1, Math.max(0, clear));
 }
 
 /** The kind of the run that `s` is in. */

@@ -22,6 +22,21 @@ function newSite(ground: TerrainSampler | null = null): Site {
     return site;
 }
 
+/** Segments along x that meet, laid east, or west where `west` has them. */
+function chain(
+    ends: readonly number[],
+    height: (x: number) => number = () => 0,
+    west: readonly number[] = []
+): number[] {
+    const layer = new Layer(graph);
+    return ends.slice(1).map((end, i) => {
+        const [a, b] = west.includes(i) ? [end, ends[i]!] : [ends[i]!, end];
+        const heading = a < b ? 0 : Math.PI;
+        const heights = [height(a), height(b)] as const;
+        return layer.segment([a, 0], heading, [b, 0], heading, heights);
+    });
+}
+
 /** A straight segment along x at `y`, from `from` to `to`. */
 const straight = (
     from: number,
@@ -175,6 +190,214 @@ describe('what track below the ground runs in', () => {
         over.segment([50, -40], Math.PI / 2, [50, 40], Math.PI / 2, [4, 4]);
         straight(0, 100, 4, [0, 0]);
         expect(names(n)).toEqual(['cutting']);
+    });
+
+    describe('beside or under track at a slight angle', () => {
+        const flat = { getHeight: () => 0 };
+        /** Every half metre of what segment `n` runs in, and its roof. */
+        const along = (site: Site, n: number) => {
+            const path = site.path(n);
+            return Array.from({ length: 2 * path.length }, (_, k) => {
+                const p = path.at(k / 2 + 0.2);
+                const kind = site.footing(n, p.s);
+                return { p, kind, soffit: site.cavity(n, p).soffit };
+            });
+        };
+
+        for (const ground of [null, flat]) {
+            const where = ground ? 'terrain' : 'level ground';
+            for (const backwards of [false, true]) {
+                const laid = backwards ? ', laid the other way' : '';
+
+                it(`has no roof while the other climbs, on ${where}${laid}`, () => {
+                    for (const apart of [3.6, 3.8, 4, 5]) {
+                        graph = new TrackGraph();
+                        const n = straight(0, 140, 0, [0, -4.2], backwards);
+                        straight(0, 140, apart, [0, 4.2], backwards);
+                        expect(names(n, newSite(ground))).not.toContain(
+                            'tunnel'
+                        );
+                    }
+                });
+
+                it(`has none in a turnout with one branch up, on ${where}${laid}`, () => {
+                    const layer = new Layer(graph, { backwards });
+                    layer.segment([-40, 0], 0, [0, 0], 0);
+                    const heights = [0, -4.2] as const;
+                    const n = layer.segment([0, 0], 0, [140, 0], 0, heights);
+                    const a = 0.5;
+                    layer.segment(
+                        [0, 0],
+                        0,
+                        [200 * Math.sin(a), 200 * (1 - Math.cos(a))],
+                        a,
+                        [0, 3]
+                    );
+                    expect(names(n, newSite(ground))).not.toContain('tunnel');
+                });
+            }
+
+            for (const degrees of [10, 20, 28, 32, 60]) {
+                it(`passes under track at ${degrees} degrees, on ${where}`, () => {
+                    for (const [down, up] of [
+                        [-4, 0],
+                        [-3, 1],
+                        [-3.5, 0.2],
+                        [-4.9, 0],
+                    ] as const) {
+                        graph = new TrackGraph();
+                        const n = straight(0, 160, 0, [down, down]);
+                        const a = (degrees * Math.PI) / 180;
+                        const [x, y] = [70 * Math.cos(a), 70 * Math.sin(a)];
+                        const over = new Layer(graph).segment(
+                            [80 - x, -y],
+                            a,
+                            [80 + x, y],
+                            a,
+                            [up, up]
+                        );
+                        const site = newSite(ground);
+                        expect(names(n, site)).toEqual([
+                            'cutting',
+                            'tunnel',
+                            'cutting',
+                        ]);
+                        const { shoulder, slope } = site.ballast(over);
+                        for (const { p, kind, soffit } of along(site, n)) {
+                            // No roof out of the ground, or in the track above.
+                            if (soffit !== null)
+                                expect(soffit).toBeLessThan(0.001);
+                            if (kind === 'tunnel') continue;
+                            // Nor does that track hang over the open cutting.
+                            for (const hand of [1, -1] as const) {
+                                const side = trenchSide(site, n, p, hand, kind);
+                                const { away } = site.nearest(
+                                    over,
+                                    p.x,
+                                    p.y + side.reach * hand
+                                );
+                                expect(away).toBeGreaterThan(
+                                    shoulder + slope - 0.05
+                                );
+                            }
+                        }
+                    }
+                });
+            }
+        }
+
+        it('is walled to the ground beside a viaduct, not up to its deck', () => {
+            const n = straight(0, 140, 0, [0, -4.2]);
+            const up = straight(0, 140, 4, [0, 4.2]);
+            const site = newSite();
+            let seen = 0;
+            for (const { p, kind } of along(site, n)) {
+                const beside = site.nearest(up, p.x, p.y);
+                if (site.footing(up, beside.s) !== 'viaduct') continue;
+                seen++;
+                const side = trenchSide(site, n, p, 1, kind);
+                expect(side.edge).toBe('open');
+                expect(side.top).toBeCloseTo(0.3, 5);
+            }
+            expect(seen).toBeGreaterThan(100);
+        });
+
+        it('has a roof under track that it only comes near, as far down', () => {
+            // The ballast above reaches over the wall, and there is room.
+            const n = straight(0, 100, 0, [-4, -4]);
+            straight(0, 100, 2.8, [0, 0]);
+            expect(names(n)).toEqual(['tunnel']);
+        });
+    });
+
+    it('has no roof for a short dip or bump, wherever the track is split', () => {
+        // 1 in 20 down and up again: 3 m of it are deep enough.
+        for (const ends of [
+            [0, 100, 200],
+            [0, 99, 100, 200],
+            [0, 100, 101, 104, 200],
+        ]) {
+            for (const west of [[], [0], [1, 2]]) {
+                graph = new TrackGraph();
+                const dip = (x: number) => -5 + Math.abs(x - 100) / 20;
+                const segments = chain(ends, dip, west);
+                const site = newSite();
+                for (const n of segments)
+                    expect(names(n, site)).not.toContain('tunnel');
+            }
+        }
+        const bump = { getHeight: (x: number) => (x > 46 && x < 54 ? 6 : 4) };
+        for (const split of [44, 46.5, 48, 50, 52.3, 53.9, 57]) {
+            graph = new TrackGraph();
+            const both = chain([0, split, 100], undefined, [1]);
+            const site = newSite(bump);
+            for (const n of both)
+                expect(kinds(n, site)).toEqual([
+                    ['cutting', 0, site.path(n).length],
+                ]);
+        }
+    });
+
+    it('has a roof all the same where a short piece is part of a long tunnel', () => {
+        const long = { getHeight: (x: number) => (x > 46 && x < 60 ? 6 : 4) };
+        const both = chain([0, 50, 100]);
+        const site = newSite(long);
+        expect(names(both[0]!, site)).toEqual(['cutting', 'tunnel']);
+        expect(names(both[1]!, site)).toEqual(['tunnel', 'cutting']);
+        // Up to the end of its track, too, there is nothing to open it for.
+        graph = new TrackGraph();
+        const end = straight(0, 50, 0, [0, 0]);
+        expect(names(end, newSite(long))).toEqual(['cutting', 'tunnel']);
+    });
+
+    it('opens a tunnel that an edit beyond its end makes short', () => {
+        const long = {
+            getHeight: (x: number) => (x > 46 && x < 60 ? 5.1 : 4),
+        };
+        const layer = new Layer(graph);
+        const first = layer.segment([0, 0], 0, [50, 0], 0);
+        const second = layer.segment([50, 0], 0, [100, 0], 0);
+        const site = newSite(long);
+        expect(names(first, site)).toEqual(['cutting', 'tunnel']);
+        graph.removeTrackSegment(second);
+        expect(site.forget([second])).toContain(first);
+        expect(names(first, site)).toEqual(['cutting', 'tunnel']);
+        // Up 7 in 100: less than 6 m beyond are deep enough now.
+        const other = layer.segment([50, 0], 0, [100, 0], 0, [0, 3.5]);
+        expect(site.forget([other])).toContain(first);
+        expect(names(first, site)).toEqual(['cutting']);
+        expect(names(other, site)).toEqual(['cutting']);
+    });
+
+    it('goes straight into a cliff, whatever the angle', () => {
+        for (const angle of [0, 0.3, 0.8, 1.2]) {
+            graph = new TrackGraph();
+            const n = straight(0, 100, 0, [0, 0]);
+            const cliff = newSite({
+                getHeight: (x, y) =>
+                    (x - 40) * Math.cos(angle) + y * Math.sin(angle) > 0
+                        ? 80
+                        : 0,
+            });
+            expect(names(n, cliff)).toEqual(['ground', 'tunnel']);
+            // From a cutting too, whose walls are no higher than is sensible.
+            const lower = straight(0, 100, 1000, [-1, -1]);
+            const site = newSite({
+                getHeight: (x, y) =>
+                    (x - 40) * Math.cos(angle) + (y + 1000) * Math.sin(angle) >
+                    0
+                        ? 80
+                        : 0,
+            });
+            expect(names(lower, site)).toEqual(['cutting', 'tunnel']);
+            for (let s = 30; s < 40; s += 0.1) {
+                const p = site.path(lower).at(s);
+                for (const hand of [1, -1] as const)
+                    expect(
+                        trenchSide(site, lower, p, hand, 'cutting').top
+                    ).toBeLessThan(18);
+            }
+        }
     });
 
     it('follows an edit to the track above', () => {

@@ -194,9 +194,8 @@ export function trenchSide(
     const { floor, soffit } = site.cavity(n, p, kind);
     /** The ground's height at a wall there, no lower than the floor. */
     const groundBy = (out: number) => {
-        const [near, far] = [out, out + wall].map(u =>
-            site.groundAt(p.x - p.hy * hand * u, p.y + p.hx * hand * u)
-        ) as [number, number];
+        const near = site.groundBeside(p, hand * out);
+        const far = site.groundBeside(p, hand * (out + wall));
         return Math.max(floor, near, far);
     };
     const kerbed = (out: number) => {
@@ -206,9 +205,12 @@ export function trenchSide(
     };
 
     const limit = site.limit(n, p, hand, half + fill);
+    // A viaduct stands on piers, and needs no wall up to it.
     const alone =
         limit === null ||
-        (!limit.level && limit.at >= half) ||
+        (!limit.level &&
+            (limit.at >= half ||
+                site.footing(limit.segment, limit.s) === 'viaduct')) ||
         endsBefore(site, p, hand, limit);
     if (alone) {
         const reach = Math.min(half, limit?.at ?? half);

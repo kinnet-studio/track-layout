@@ -54,9 +54,12 @@ export function footingRuns(
         if (!isSunken(height)) return 'ground';
         // On a slope the ground has to cover it from wall to wall.
         const wall = ground === null ? 0 : TRENCH.half + TRENCH.wall;
-        const covered = [0, wall, -wall].every(
-            out => above(p, out) <= ROUNDED - roofFrom
-        );
+        const covered =
+            [0, wall, -wall].every(
+                out => above(p, out) <= ROUNDED - roofFrom
+            ) ||
+            // Not at a cliff: there it would be open up to the top of that.
+            height <= -roofFrom - TRENCH.cliff * wall;
         return covered ? 'tunnel' : 'cutting';
     };
     // Over flat ground the height only rises or only falls.
@@ -111,4 +114,15 @@ function smooth(runs: FootingRun[]): FootingRun[] {
         else kept.push({ ...run });
     });
     return kept;
+}
+
+/** `runs`, those that come after another of the same kind as one with it. */
+export function joined(runs: readonly FootingRun[]): FootingRun[] {
+    const found: FootingRun[] = [];
+    for (const run of runs) {
+        const last = found[found.length - 1];
+        if (last?.kind === run.kind) last.to = run.to;
+        else found.push({ ...run });
+    }
+    return found;
 }

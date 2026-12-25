@@ -180,6 +180,7 @@ describe('what raised track stands on, in the scene', () => {
         raised: [0, 1, 4, 6, 6, 9],
         sunken: [0, -1, -4, -6, -6, -9],
         both: [6, 0, 0, -4, -6, -6],
+        shallow: [0, -4.8, -5, -5, -5.1, 1],
     };
     for (const [name, heights] of Object.entries(HEIGHTS)) {
         it(`is the same after edits as made afresh: ${name}`, () => {
