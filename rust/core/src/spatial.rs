@@ -32,9 +32,19 @@ fn area(a: Bounds) -> f64 {
     (a.max[0] - a.min[0]) * (a.max[1] - a.min[1])
 }
 
+/// Unlike the area it isn't 0 for a flat box.
+fn half_perimeter(a: Bounds) -> f64 {
+    a.max[0] - a.min[0] + (a.max[1] - a.min[1])
+}
+
+/// By area, then by half the perimeter, which still tells near from far among
+/// the flat boxes of straight track along an axis: their areas are all 0.
+type SizeDifference = (f64, f64);
+
 /// How much `a` has to grow to hold `b`.
-fn expansion(a: Bounds, b: Bounds) -> f64 {
-    area(union(a, b)) - area(a)
+fn growth(a: Bounds, b: Bounds) -> SizeDifference {
+    let all = union(a, b);
+    (area(all) - area(a), half_perimeter(all) - half_perimeter(a))
 }
 
 fn contains(a: Bounds, b: Bounds) -> bool {
@@ -79,7 +89,7 @@ impl Node {
     fn choose(&self, bounds: Bounds) -> usize {
         let cost = |i: usize| {
             let own = self.entries[i].bounds;
-            (expansion(own, bounds), area(own))
+            (growth(own, bounds), area(own))
         };
         let mut best = 0;
         let (mut least, mut smallest) = cost(0);
@@ -95,12 +105,16 @@ impl Node {
     /// Splits around the two entries that would waste the most area together.
     fn split(&mut self) -> Node {
         let entries = std::mem::take(&mut self.entries);
-        let mut widest = -1.0;
+        let mut widest = (-1.0, f64::NEG_INFINITY);
         let (mut first, mut second) = (0, 1);
         for i in 0..entries.len() {
             for j in i + 1..entries.len() {
                 let (a, b) = (entries[i].bounds, entries[j].bounds);
-                let waste = area(union(a, b)) - area(a) - area(b);
+                let all = union(a, b);
+                let waste = (
+                    area(all) - area(a) - area(b),
+                    half_perimeter(all) - half_perimeter(a) - half_perimeter(b),
+                );
                 if waste > widest {
                     (widest, first, second) = (waste, i, j);
                 }
@@ -117,15 +131,35 @@ impl Node {
 
         for entry in entries.into_iter().flatten() {
             let (own, other) = (self.bounds(), sibling.bounds());
-            let ours = expansion(own, entry.bounds);
-            let theirs = expansion(other, entry.bounds);
+            let ours = growth(own, entry.bounds);
+            let theirs = growth(other, entry.bounds);
             if ours < theirs || (ours == theirs && area(own) <= area(other)) {
                 self.entries.push(entry);
             } else {
                 sibling.entries.push(entry);
             }
         }
+        self.fill_up(&mut sibling);
+        sibling.fill_up(self);
         sibling
+    }
+
+    /// Takes entries from `source` until this node has the minimum fill, each
+    /// time the one it grows least by. Without it, nested or equal boxes all
+    /// stay in one group, and every split adds a level with a single child.
+    fn fill_up(&mut self, source: &mut Node) {
+        while self.entries.len() < MIN_ENTRIES {
+            let own = self.bounds();
+            let mut best = 0;
+            let mut least = growth(own, source.entries[0].bounds);
+            for i in 1..source.entries.len() {
+                let grown = growth(own, source.entries[i].bounds);
+                if grown < least {
+                    (best, least) = (i, grown);
+                }
+            }
+            self.entries.push(source.entries.remove(best));
+        }
     }
 
     fn search(&self, bounds: Bounds, found: &mut Vec<u32>) {
