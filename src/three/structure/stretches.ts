@@ -1,15 +1,15 @@
-import type { TrackGraph } from '../../tracks/track.js';
-import { branchesAt } from '../detail/turnout.js';
 import { ABUTMENT } from './dims.js';
-import type { FootingRun } from './footing.js';
-import type { Site } from './site.js';
+import type { Footing, FootingRun } from './footing.js';
+import { type Site, farSide } from './site.js';
 import {
     type BankStation,
     type DeckStation,
     PLAIN_STRAY,
+    type TrenchStation,
     bankStations,
     deckStations,
     thinned,
+    trenchStations,
 } from './stations.js';
 import {
     type Ends,
@@ -18,12 +18,18 @@ import {
     addBank,
     addDeck,
 } from './structure-mesh.js';
+import {
+    type Trench,
+    type TrenchEnd,
+    addTrench,
+    openingOf,
+} from './trench-mesh.js';
 
 /** The most of a segment that is built at once (m). */
 const LONGEST = 40;
 
 /** A part of a segment's viaduct or embankment, built in one go. */
-export type Stretch = {
+type RaisedStretch = {
     kind: 'viaduct' | 'embankment';
     segment: number;
     from: number;
@@ -34,10 +40,26 @@ export type Stretch = {
     abutments: Ends;
 };
 
-/** The meshes of a stretch, close by and from afar. */
-export type StretchMeshes = { fine: StructureMesh; plain: StructureMesh };
+/** A part of a segment's cutting or tunnel. */
+type SunkenStretch = {
+    kind: Trench['kind'];
+    segment: number;
+    from: number;
+    to: number;
+    start: TrenchEnd;
+    end: TrenchEnd;
+};
+export type Stretch = RaisedStretch | SunkenStretch;
 
-/** What segment `n` needs built under it. */
+/** The meshes of a stretch, close by and from afar. */
+export type StretchMeshes = {
+    fine: StructureMesh;
+    plain: StructureMesh;
+    /** Where it leaves no ground: triangles on the board, `x, y` by `x, y`. */
+    opening?: readonly number[];
+};
+
+/** What segment `n` needs built under it, or round it. */
 export function stretchesOf(site: Site, n: number): Stretch[] {
     const runs = site.runs(n);
     const { t0Joint, t1Joint } =
@@ -45,35 +67,101 @@ export function stretchesOf(site: Site, n: number): Stretch[] {
     const stretches: Stretch[] = [];
     runs.forEach((run, i) => {
         const { kind } = run;
-        if (kind !== 'viaduct' && kind !== 'embankment') return;
+        if (kind === 'ground') return;
         const first = i === 0;
         const last = i === runs.length - 1;
+        const count = Math.max(1, Math.ceil(lengthOf(run) / LONGEST - 1e-6));
+        const parts = Array.from({ length: count }, (_, k) => ({
+            segment: n,
+            from: run.from + (lengthOf(run) * k) / count,
+            to:
+                k === count - 1
+                    ? run.to
+                    : run.from + (lengthOf(run) * (k + 1)) / count,
+        }));
+        if (kind === 'cutting' || kind === 'tunnel') {
+            const before = first
+                ? endAt(site, n, kind, t0Joint)
+                : endBy(kind, runs[i - 1]!.kind);
+            const after = last
+                ? endAt(site, n, kind, t1Joint)
+                : endBy(kind, runs[i + 1]!.kind);
+            parts.forEach((part, k) =>
+                stretches.push({
+                    kind,
+                    ...part,
+                    start: k === 0 ? before : ON,
+                    end: k === count - 1 ? after : ON,
+                })
+            );
+            return;
+        }
         const stops: Ends = {
             start: !first || !carriesOn(site, n, t0Joint),
             end: !last || !carriesOn(site, n, t1Joint),
         };
-        const count = Math.max(1, Math.ceil(lengthOf(run) / LONGEST - 1e-6));
-        for (let k = 0; k < count; k++) {
+        parts.forEach((part, k) => {
             const start = k === 0;
             const end = k === count - 1;
             const bridge = kind === 'viaduct';
             stretches.push({
                 kind,
-                segment: n,
-                from: run.from + (lengthOf(run) * k) / count,
-                to: end ? run.to : run.from + (lengthOf(run) * (k + 1)) / count,
+                ...part,
                 ends: { start: start && stops.start, end: end && stops.end },
                 abutments: {
                     start: bridge && start && !first,
                     end: bridge && end && !last,
                 },
             });
-        }
+        });
     });
     return stretches;
 }
 
 const lengthOf = ({ from, to }: FootingRun) => to - from;
+
+const ON: TrenchEnd = { kind: 'on' };
+/** Where a cutting goes on in a tunnel of the same track. */
+const INTO_TUNNEL: TrenchEnd = {
+    kind: 'on',
+    beyond: { floor: -Infinity, soffit: Infinity },
+};
+
+/** How a cutting or tunnel ends where its track goes on to run in `next`. */
+function endBy(kind: Trench['kind'], next: Footing): TrenchEnd {
+    if (kind === 'cutting') {
+        if (next === 'tunnel') return INTO_TUNNEL;
+        return next === 'ground' ? { kind: 'step' } : ON;
+    }
+    return { kind: next === 'cutting' ? 'mouth' : 'cliff' };
+}
+
+/** How the cutting or tunnel of segment `n` ends at `joint`. */
+function endAt(
+    site: Site,
+    n: number,
+    kind: Trench['kind'],
+    joint: number
+): TrenchEnd {
+    const beyond = farSide(site.graph, joint, n).map(m => {
+        const path = site.path(m);
+        const { t0Joint } =
+            site.graph.trackCurveManager.getTrackSegmentWithJoints(m)!;
+        const p = path.at(t0Joint === joint ? 0 : path.length);
+        const footing = site.footing(m, p.s);
+        return { footing, cavity: site.cavity(m, p, footing) };
+    });
+    if (beyond.length === 0) return { kind: 'closed' };
+    // Of a turnout's branches, the one that is most like it says how.
+    const like = (footing: Footing) =>
+        beyond.find(other => other.footing === footing);
+    const same = like(kind);
+    if (same !== undefined) return { kind: 'on', beyond: same.cavity };
+    const other =
+        like('tunnel') ?? like('cutting') ?? like('ground') ?? beyond[0]!;
+    const end = endBy(kind, other.footing);
+    return end.kind === 'on' ? { ...end, beyond: other.cavity } : end;
+}
 
 /** Whether track as deep as segment `n` carries on past `joint`. */
 function carriesOn(site: Site, n: number, joint: number): boolean {
@@ -81,20 +169,32 @@ function carriesOn(site: Site, n: number, joint: number): boolean {
     return beyond.some(other => site.trackDepth(other) === site.trackDepth(n));
 }
 
-/** The segments that leave `joint` on the other side from segment `n`. */
-export function farSide(graph: TrackGraph, joint: number, n: number): number[] {
-    const near = branchesAt(graph, joint, 'tangent');
-    const far = branchesAt(graph, joint, 'reverseTangent');
-    const other = near.some(({ segment }) => segment === n) ? far : near;
-    return other.map(({ segment }) => segment);
-}
-
 /** Build `stretch`, near and far. */
 export function buildStretch(site: Site, stretch: Stretch): StretchMeshes {
-    const { kind, segment, from, to, ends, abutments } = stretch;
+    const { segment, from, to } = stretch;
     const fine = new StructureMesh();
     const plain = new StructureMesh();
-    if (kind === 'embankment') {
+    if ('start' in stretch) {
+        const { kind, start, end } = stretch;
+        const stations = trenchStations(site, segment, kind, from, to);
+        const near: Trench = {
+            kind,
+            segment,
+            stations: thinned<TrenchStation>(stations),
+            start,
+            end,
+        };
+        addTrench(fine, site, near);
+        addTrench(plain, site, {
+            ...near,
+            stations: thinned<TrenchStation>(stations, PLAIN_STRAY),
+        });
+        return kind === 'tunnel'
+            ? { fine, plain }
+            : { fine, plain, opening: openingOf(near) };
+    }
+    const { ends, abutments } = stretch;
+    if (stretch.kind === 'embankment') {
         const stations = bankStations(site, segment, from, to);
         addBank(fine, site, thinned<BankStation>(stations), ends);
         const few = thinned<BankStation>(stations, PLAIN_STRAY);

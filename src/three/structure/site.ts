@@ -1,9 +1,11 @@
 import type { TerrainSampler } from '../../shared/terrain.js';
+import { ballastHalfWidthForGauge } from '../../shared/track-dimensions.js';
 import type { TrackGraph } from '../../tracks/track.js';
 import type { PathPoint, SegmentPath } from '../detail/segment-path.js';
 import { samplePath } from '../detail/segment-path.js';
 import type { FlatBox, TrackPaths } from '../detail/track-paths.js';
-import { BALLAST_DEPTH, SLAB_DEPTH } from '../geometry.js';
+import { branchesAt } from '../detail/turnout.js';
+import { BALLAST_DEPTH, BALLAST_SLOPE_RUN, SLAB_DEPTH } from '../geometry.js';
 import {
     ALONGSIDE,
     CLEAR_ABOVE,
@@ -150,7 +152,7 @@ export class Site {
      * by default, as its footing does.
      */
     cavity(n: number, p: PathPoint, kind = this.footing(n, p.s)): Cavity {
-        const floor = p.z - TRENCH.floor;
+        const floor = p.z - this.trackDepth(n);
         if (kind !== 'tunnel') return { floor, soffit: null };
         let soffit = p.z + this._clearance(n);
         const { half, wall } = TRENCH;
@@ -164,12 +166,46 @@ export class Site {
                 soffit,
                 Math.max(
                     p.z + TUNNEL.lowest,
-                    q.z - TRENCH.floor - TUNNEL.roof
+                    q.z - this.trackDepth(m) - TUNNEL.roof
                 ) +
                     Math.max(0, beside) * TUNNEL.rises
             );
         }
         return { floor, soffit };
+    }
+
+    /** Whether segment `n` is at its end at `s`, with no track beyond. */
+    isEnd(n: number, s: number): boolean {
+        const { t0Joint, t1Joint } =
+            this.graph.trackCurveManager.getTrackSegmentWithJoints(n)!;
+        if (s > TOUCH && s < this.path(n).length - TOUCH) return false;
+        const joint = s <= TOUCH ? t0Joint : t1Joint;
+        return farSide(this.graph, joint, n).length === 0;
+    }
+
+    /** How far out segment `n`'s ballast goes at its top, and then down. */
+    ballast(n: number): { shoulder: number; slope: number } {
+        const { gauge, trackStyle } =
+            this.graph.trackCurveManager.getTrackSegmentWithJoints(n)!;
+        return {
+            shoulder: ballastHalfWidthForGauge(gauge),
+            slope: trackStyle === 'slab' ? 0 : BALLAST_SLOPE_RUN,
+        };
+    }
+
+    /** How far a point is from the middle of a sunken track beside segment `n`. */
+    besideSunken(n: number, x: number, y: number, z: number): number {
+        let least = Infinity;
+        for (const m of this.around(n)) {
+            const q = this.nearest(m, x, y);
+            if (q.away >= least || Math.abs(q.z - z) > PARTING) continue;
+            const past = Math.abs((x - q.x) * q.hx + (y - q.y) * q.hy);
+            const ends = q.s <= 0 || q.s >= this.path(m).length;
+            if (ends && past > TOUCH) continue;
+            const kind = this.footing(m, q.s);
+            if (kind === 'cutting' || kind === 'tunnel') least = q.away;
+        }
+        return least;
     }
 
     /** The segments that are near segment `n`, by their boxes. */
@@ -513,6 +549,14 @@ export class Site {
 /** The kind of the run that `s` is in. */
 function kindAt(runs: readonly FootingRun[], s: number): Footing {
     return (runs.find(({ to }) => s <= to) ?? runs[runs.length - 1]!).kind;
+}
+
+/** The segments that leave `joint` on the other side from segment `n`. */
+export function farSide(graph: TrackGraph, joint: number, n: number): number[] {
+    const near = branchesAt(graph, joint, 'tangent');
+    const far = branchesAt(graph, joint, 'reverseTangent');
+    const other = near.some(({ segment }) => segment === n) ? far : near;
+    return other.map(({ segment }) => segment);
 }
 
 function* cellsOf({ min, max }: FlatBox): Generator<string> {

@@ -37,8 +37,9 @@ export const PLAIN_STRAY = 0.06;
 /** How closely the sides are looked at: with something near, and without (m). */
 const BUSY = 2;
 const QUIET = 25;
-/** A change of edge is found to this (m). */
+/** A change of edge is found to this (m), and in a cutting or tunnel to that. */
 const EDGE = 0.05;
+export const SHARP = 0.005;
 /** Between two stations a side may move out or in by this without a look (m). */
 const JUMP = 0.25;
 
@@ -80,7 +81,7 @@ export function trenchStations(
     from: number,
     to: number
 ): TrenchStation[] {
-    return stations(site, n, from, to, p => {
+    const at = (p: PathPoint): TrenchStation => {
         const { floor, soffit } = site.cavity(n, p, kind);
         const side = (hand: Hand) => trenchSide(site, n, p, hand, kind);
         return {
@@ -90,6 +91,13 @@ export function trenchStations(
             left: side(1),
             right: side(-1),
         };
+    };
+    const jumps = (a: TrenchSide, b: TrenchSide) =>
+        a.edge !== 'open' &&
+        (Math.abs(a.low - b.low) > JUMP || Math.abs(a.high - b.high) > JUMP);
+    return stations(site, n, from, to, at, SHARP, (a, b) => {
+        if (Math.abs(a.under - b.under) > 2 * JUMP) return true;
+        return jumps(a.left, b.left) || jumps(a.right, b.right);
     });
 }
 
@@ -98,14 +106,16 @@ function stations<S extends Station<{ edge: Edge; reach: number }>>(
     n: number,
     from: number,
     to: number,
-    at: (p: PathPoint) => S
+    at: (p: PathPoint) => S,
+    edge = EDGE,
+    jumps: (a: S, b: S) => boolean = () => false
 ): S[] {
     const path: SegmentPath = site.path(n);
     const busy = site.ground !== null || site.around(n).length > 0;
     const step = busy ? BUSY : QUIET;
     const found: S[] = [];
     const walk = (a: S, b: S) => {
-        if (b.p.s - a.p.s > EDGE && differ(a, b)) {
+        if (b.p.s - a.p.s > edge && (differ(a, b) || jumps(a, b))) {
             const middle = at(path.at((a.p.s + b.p.s) / 2));
             walk(a, middle);
             walk(middle, b);

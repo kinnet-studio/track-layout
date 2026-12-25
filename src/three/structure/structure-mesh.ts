@@ -11,7 +11,7 @@ export type Vec3 = [number, number, number];
 /** Where on its face a vertex is: `aSurface` in `surfaces.ts`. */
 export type Surface = [along: number, down: number, up: number, rails: number];
 /** A point of a cross-section: metres out from the track, and its height. */
-type Point = readonly [out: number, z: number];
+export type Point = readonly [out: number, z: number];
 
 /** Where a side moves out this much for each metre along, it is a face of its own. */
 const TAPER = 0.2;
@@ -54,14 +54,15 @@ export class StructureMesh {
     /**
      * A flat face through `points`, which go round it, seen from `towards`.
      * `crest` and `foot` are the heights that rain runs from and that it
-     * stands at.
+     * stands at, and `last` is the surface's fourth number.
      */
     face(
         points: readonly Vec3[],
         towards: Vec3,
         crest: number,
         foot = -Infinity,
-        from = 0
+        from = 0,
+        last = NO_RAILS
     ): void {
         const [first, second] = points as [Vec3, Vec3];
         const level = Math.abs(towards[2]) > LEVEL;
@@ -77,7 +78,7 @@ export class StructureMesh {
                 from + dx * x + dy * y,
                 level ? dx * y - dy * x : crest - at[2],
                 Math.min(ALOFT, at[2] - foot),
-                NO_RAILS,
+                last,
             ]);
         });
         for (let i = 1; i + 1 < ids.length; i++)
@@ -114,7 +115,7 @@ const unit = ([x, y, z]: Vec3): Vec3 => {
 };
 
 /** One side's outline at each station, from the middle over the top and down. */
-type Outline = {
+export type Outline = {
     p: PathPoint;
     edge: Edge;
     reach: number;
@@ -158,19 +159,37 @@ function upTo({ p, points }: Outline, reach: number): Outline {
     return { p, edge: 'joined', reach, points: cut };
 }
 
+/** What there is to know of the strips between an outline's points. */
+export type Strips = {
+    /** Those that show nothing. */
+    hidden?: (strip: number, a: Outline, b: Outline) => boolean;
+    /** How high rain runs down a strip from. */
+    crest: (strip: number, points: readonly Point[]) => number;
+    /** How high it stands, for one that isn't in the air. */
+    foot?: (points: readonly Point[]) => number;
+    /** How high the rails are that it hides, if any. */
+    rails?: (strip: number, points: readonly Point[]) => number | null;
+    /** The surface's fourth number, instead of what `rails` gives. */
+    last?: number;
+    /** What to join instead of two outlines that don't go on as each other. */
+    parted?: (a: Outline, b: Outline) => readonly [Outline, Outline] | null;
+};
+
 /**
- * Join one side's outlines along the track. `hidden` strips show nothing, and
- * `crest` tells how high rain runs down a strip from, and `rails` how
- * high the rails are that it hides, if any.
+ * What the two share goes on, and beyond is the other track's: what a deck
+ * does where another begins or ends beside it.
  */
-function loft(
+function cutOff(a: Outline, b: Outline): readonly [Outline, Outline] | null {
+    if (!stops(a, b)) return null;
+    return a.edge === 'joined' ? [a, upTo(b, a.reach)] : [upTo(a, b.reach), b];
+}
+
+/** Join one side's outlines along the track. */
+export function loft(
     mesh: StructureMesh,
     outlines: readonly Outline[],
     hand: Hand,
-    hidden: (strip: number, a: Outline, b: Outline) => boolean,
-    crest: (strip: number, points: readonly Point[]) => number,
-    rails: (strip: number, points: readonly Point[]) => number | null = () =>
-        null
+    { hidden, crest, foot, rails, last: fourth, parted = cutOff }: Strips
 ): void {
     const strips = outlines[0]!.points.length - 1;
     const surface = (
@@ -182,12 +201,12 @@ function loft(
         const [out, z] = end === 0 ? from : to;
         const width = Math.hypot(to[0] - from[0], to[1] - from[1]);
         const level = Math.abs(to[0] - from[0]) > LEVEL * width;
-        const hidden = rails(k, points);
+        const behind = rails?.(k, points) ?? null;
         return [
             p.s,
             level ? hand * out : crest(k, points) - z,
-            ALOFT,
-            hidden === null ? NO_RAILS : hidden - z,
+            foot === undefined ? ALOFT : Math.min(ALOFT, z - foot(points)),
+            fourth ?? (behind === null ? NO_RAILS : behind - z),
         ];
     };
     for (let k = 0; k < strips; k++) {
@@ -196,17 +215,14 @@ function loft(
         for (let i = 0; i + 1 < outlines.length; i++) {
             let a = outlines[i]!;
             let b = outlines[i + 1]!;
-            const cut = stops(a, b);
-            if (cut) {
-                // What the two share goes on, and beyond is the other track's.
-                if (a.edge === 'joined') b = upTo(b, a.reach);
-                else a = upTo(a, b.reach);
-            }
+            const instead = parted(a, b);
+            const cut = instead !== null;
+            if (cut) [a, b] = instead;
             const [a0, a1] = [a.points[k]!, a.points[k + 1]!];
             const [b0, b1] = [b.points[k]!, b.points[k + 1]!];
             const na = across(a.p, hand, a0, a1);
             const nb = across(b.p, hand, b0, b1);
-            if ((na === null && nb === null) || hidden(k, a, b)) {
+            if ((na === null && nb === null) || hidden?.(k, a, b)) {
                 last = null;
                 continue;
             }
@@ -292,7 +308,7 @@ const EVEN = 0.02;
 /** Which ends of a stretch to close. */
 export type Ends = { start: boolean; end: boolean };
 
-const SIDES = [
+export const SIDES = [
     [1, 'left'],
     [-1, 'right'],
 ] as const;
@@ -372,21 +388,18 @@ export function addDeck(
             return { p: station.p, edge, reach, points };
         });
         const lofted = (outlines: readonly Outline[]) =>
-            loft(
-                mesh,
-                outlines,
-                hand,
-                (strip, a, b) =>
+            loft(mesh, outlines, hand, {
+                hidden: (strip, a, b) =>
                     strip === FASCIA &&
                     a.edge === 'joined' &&
                     b.edge === 'joined',
-                (strip, points) =>
+                crest: (strip, points) =>
                     strip === WEB ? points[5]![1] + SHELTER : points[3]![1],
-                (strip, points) =>
+                rails: (strip, points) =>
                     strip === RIM || strip === FASCIA
                         ? points[0]![1] + RAILS_UP
-                        : null
-            );
+                        : null,
+            });
         lofted(outlines);
         const close = ({ p, points }: Outline, way: 1 | -1) => {
             const [middle, inner, innerTop, outerTop, edge, root, corner, low] =
@@ -572,13 +585,7 @@ export function addBank(
             const points = bankOutline(station, side);
             return { p: station.p, edge, reach, points };
         });
-        loft(
-            mesh,
-            outlines,
-            hand,
-            () => false,
-            (_, points) => points[2]![1]
-        );
+        loft(mesh, outlines, hand, { crest: (_, points) => points[2]![1] });
         const close = ({ p, points }: Outline, way: 1 | -1) => {
             const [middle, shoulder, foot, wall] = points as [
                 Point,

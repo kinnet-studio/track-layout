@@ -1,5 +1,3 @@
-import { BALLAST_DEPTH } from '../geometry.js';
-
 /**
  * The sizes, in metres, of what raised track stands on and sunken track runs
  * in. Heights above the ground, and depths below it, are the ballast top's,
@@ -108,8 +106,6 @@ export const TRENCH = {
     half: 2.5,
     /** A neighbour's this much further away is joined all the same. */
     fill: 0.5,
-    /** The floor's depth below the ballast top. */
-    floor: BALLAST_DEPTH,
     /** The wall's thickness, and how high its kerb stands out of the ground. */
     wall: 0.4,
     kerb: 0.3,
@@ -130,6 +126,9 @@ export const TUNNEL = {
     under: 3,
     /** The most a headwall stands up over the roof. */
     headwall: 3,
+    /** How light its inside is, to a cutting's 1, and the walls' cut tops. */
+    dark: 0.6,
+    cut: 1.25,
 };
 
 /** A pixel that covers more than this (m) gets the plain version. */

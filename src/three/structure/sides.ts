@@ -1,7 +1,7 @@
 import type { PathPoint } from '../detail/segment-path.js';
 import { CUTTING_FROM, DECK, EMBANKMENT, INTO_GROUND, TRENCH } from './dims.js';
 import type { Footing } from './footing.js';
-import type { Deck, Hand, Site } from './site.js';
+import type { Deck, Hand, Limit, Site } from './site.js';
 
 /** Side by side, the two decks run a little into each other (m). */
 const LAP = 0.02;
@@ -165,6 +165,23 @@ export function bankSide(
 /** The least that a kerb stands out of the ground, where a cutting starts (m). */
 const KERB_FROM = 0.03;
 
+/**
+ * Whether what is at `limit` is past the end of its track, askew from this one:
+ * there is a wall, not space to share.
+ */
+function endsBefore(
+    site: Site,
+    p: PathPoint,
+    hand: Hand,
+    { at, segment, s }: Limit
+): boolean {
+    if (!site.isEnd(segment, s)) return false;
+    const q = site.path(segment).at(s);
+    const x = p.x - p.hy * hand * at - q.x;
+    const y = p.y + p.hx * hand * at - q.y;
+    return Math.abs(Math.hypot(x, y) - at) > 0.02;
+}
+
 /** The side that segment `n` has at `p` of the `kind` of space it runs in. */
 export function trenchSide(
     site: Site,
@@ -189,16 +206,28 @@ export function trenchSide(
     };
 
     const limit = site.limit(n, p, hand, half + fill);
-    if (limit === null || (!limit.level && limit.at >= half)) {
-        const top = soffit ?? kerbed(half);
-        return { edge: 'open', reach: half, floor, low: top, high: top, top };
+    const alone =
+        limit === null ||
+        (!limit.level && limit.at >= half) ||
+        endsBefore(site, p, hand, limit);
+    if (alone) {
+        const reach = Math.min(half, limit?.at ?? half);
+        const top = soffit ?? kerbed(reach);
+        return { edge: 'open', reach, floor, low: top, high: top, top };
     }
     const { at: reach, segment, s, level } = limit;
     const q = site.path(segment).at(s);
     const footing = site.footing(segment, s);
     if (footing !== 'cutting' && footing !== 'tunnel') {
-        // Its rails may be nearer than a kerb is wide, so there is none.
-        const top = soffit ?? Math.max(groundBy(reach), q.z - TRENCH.floor);
+        // Its rails may be nearer than a kerb is wide, so there is none. Under
+        // its ballast there is wall only as far as that.
+        const { shoulder, slope } = site.ballast(segment);
+        const foot = q.z - site.trackDepth(segment);
+        const up =
+            reach < shoulder + slope
+                ? Math.max(floor, foot)
+                : Math.max(groundBy(reach), foot);
+        const top = soffit ?? up;
         return { edge: 'flush', reach, floor, low: top, high: top, top };
     }
     const other = site.cavity(segment, q, footing);
