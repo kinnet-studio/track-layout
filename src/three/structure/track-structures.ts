@@ -6,6 +6,7 @@ import { TrackPaths } from '../detail/track-paths.js';
 import type { TrackMaterials } from '../materials.js';
 import { type BatchHandle, SegmentBatch } from '../segment-batch.js';
 import { PLAIN_PIXEL } from './dims.js';
+import type { FootingRun } from './footing.js';
 import { addPier, planningPiers } from './piers.js';
 import { Site } from './site.js';
 import { type Stretch, buildStretch, stretchesOf } from './stretches.js';
@@ -19,6 +20,9 @@ const BUILD = { share: 0.25, least: 4, most: 16 };
 /** After an edit to more segments than this, all are looked at again. */
 const MANY = 50;
 
+/** Triangles on the board where the ground is open: `x, y` by `x, y`. */
+export type GroundOpening = readonly number[];
+
 /** Something built, both ways it can be drawn. */
 type Drawn = {
     batch: SegmentBatch;
@@ -29,11 +33,12 @@ type Drawn = {
     shows: 'fine' | 'plain' | null;
 };
 
-/** A segment whose deck or embankment is to be built, or is on the way. */
+/** A segment whose deck, embankment or tunnel is to be built, or on the way. */
 type Job = {
     /** What is left to build; null before the segment is cut up. */
     left: Stretch[] | null;
     built: Drawn[];
+    openings: GroundOpening[];
 };
 
 /** Viaducts that stand on the same piers, or near each other. */
@@ -45,7 +50,8 @@ type Bridge = {
 };
 
 /**
- * What raised track stands on, all over the layout, in three batched meshes.
+ * What raised track stands on and sunken track runs in, all over the layout, in
+ * four batched meshes.
  * It is built nearest first, a few milliseconds a frame. After an edit what is
  * near it is built again, and the old shows until that is done.
  */
@@ -53,11 +59,17 @@ export class TrackStructures {
     readonly girders: SegmentBatch;
     readonly piers: SegmentBatch;
     readonly banks: SegmentBatch;
+    readonly tunnels: SegmentBatch;
+    /** Where cuttings leave no ground. Another array whenever that changes. */
+    openings: readonly GroundOpening[] = [];
     private _site: Site;
     private _ground: TerrainSampler | null;
     /** Changed since the last update: these segments, or null for all. */
     private _changed: Set<number> | null = null;
-    /** What each segment stands on, but for its piers. */
+    /** The openings of each segment, and whether another has been built. */
+    private readonly _open = new Map<number, GroundOpening[]>();
+    private _opened = false;
+    /** What each segment stands on or runs in, but for its piers. */
     private readonly _decks = new Map<number, Drawn[]>();
     private readonly _jobs = new Map<number, Job>();
     private readonly _bridges = new Map<number, Bridge>();
@@ -80,12 +92,17 @@ export class TrackStructures {
         private readonly _graph: TrackGraph,
         materials: TrackMaterials,
         ground: TerrainSampler | null,
-        scene: Scene
+        scene: Scene,
+        /** Told what segment `n` stands on or runs in, once that is built. */
+        private readonly _onBuilt: (
+            n: number,
+            runs: readonly FootingRun[]
+        ) => void = () => {}
     ) {
         this._ground = ground;
         this._site = this._newSite();
         const capacity = { vertices: 16384, indices: 32768, instances: 256 };
-        const batch = (name: 'girders' | 'piers' | 'banks') => {
+        const batch = (name: 'girders' | 'piers' | 'banks' | 'tunnels') => {
             const made = new SegmentBatch(
                 materials[name],
                 `batch:${name}`,
@@ -97,6 +114,7 @@ export class TrackStructures {
         this.girders = batch('girders');
         this.piers = batch('piers');
         this.banks = batch('banks');
+        this.tunnels = batch('tunnels');
     }
 
     /** Segment `n` was added, rebuilt or removed. The next update follows it. */
@@ -140,15 +158,22 @@ export class TrackStructures {
             this._dropSome();
         } while (this._busy && performance.now() < until);
         this._building = this._busy ? now : null;
+        if (this._opened && this._jobs.size === 0) this._publish();
         return this._busy;
     }
 
     dispose(): void {
-        for (const batch of [this.girders, this.piers, this.banks]) {
+        for (const batch of [
+            this.girders,
+            this.piers,
+            this.banks,
+            this.tunnels,
+        ]) {
             batch.mesh.removeFromParent();
             batch.dispose();
         }
         this._decks.clear();
+        this._open.clear();
         this._jobs.clear();
         this._bridges.clear();
         this._unplanned.clear();
@@ -234,10 +259,13 @@ export class TrackStructures {
         this._remove(this._jobs.get(n)?.built ?? []);
         this._jobs.delete(n);
         if (this._stands(n)) {
-            this._jobs.set(n, { left: null, built: [] });
+            this._jobs.set(n, { left: null, built: [], openings: [] });
         } else {
             this._remove(this._decks.get(n) ?? []);
             this._decks.delete(n);
+            this._setOpen(n, []);
+            if (this._site.box(n) !== undefined)
+                this._onBuilt(n, this._site.runs(n));
         }
     }
 
@@ -247,10 +275,9 @@ export class TrackStructures {
         job.left ??= stretchesOf(this._site, n);
         const stretch = job.left.pop();
         if (stretch !== undefined) {
-            const { fine, plain } = buildStretch(this._site, stretch);
-            const batch =
-                stretch.kind === 'viaduct' ? this.girders : this.banks;
-            const drawn = this._add(batch, fine, plain);
+            const { fine, plain, opening } = buildStretch(this._site, stretch);
+            if (opening !== undefined) job.openings.push(opening);
+            const drawn = this._add(this._batchFor(stretch), fine, plain);
             if (drawn !== null) {
                 job.built.push(drawn);
                 // Nothing to wait for where nothing was before.
@@ -263,7 +290,28 @@ export class TrackStructures {
         if (job.built.length > 0) this._decks.set(n, job.built);
         else this._decks.delete(n);
         this._showAll(job.built);
+        this._setOpen(n, job.openings);
+        this._onBuilt(n, this._site.runs(n));
         return true;
+    }
+
+    private _batchFor({ kind }: Stretch): SegmentBatch {
+        if (kind === 'viaduct') return this.girders;
+        return kind === 'embankment' ? this.banks : this.tunnels;
+    }
+
+    private _setOpen(n: number, openings: GroundOpening[]): void {
+        const before = this._open.get(n) ?? [];
+        if (same(before, openings)) return;
+        if (openings.length > 0) this._open.set(n, openings);
+        else this._open.delete(n);
+        this._opened = true;
+    }
+
+    /** Publish the openings: not one by one, as others follow each change. */
+    private _publish(): void {
+        this._opened = false;
+        this.openings = [...this._open.values()].flat();
     }
 
     private _planSome(): void {
@@ -383,4 +431,17 @@ export class TrackStructures {
             .sort((a, b) => b[1] - a[1])
             .map(([n]) => n);
     }
+}
+
+function same(a: readonly GroundOpening[], b: readonly GroundOpening[]) {
+    return (
+        a.length === b.length &&
+        a.every((opening, i) => {
+            const other = b[i]!;
+            return (
+                opening.length === other.length &&
+                opening.every((value, k) => value === other[k])
+            );
+        })
+    );
 }

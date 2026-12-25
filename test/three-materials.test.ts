@@ -71,6 +71,7 @@ const allParts = (m: TrackMaterials) => [
     m.girders,
     m.piers,
     m.banks,
+    m.tunnels,
 ];
 
 /** The materials whose shaders keep the track at least 2 px wide. */
@@ -187,8 +188,8 @@ describe('TrackMaterials', () => {
         for (const part of parts) {
             expect(part).toBeInstanceOf(MeshLambertMaterial);
         }
-        // 2D has none of what raised track stands on.
-        const track = parts.slice(0, -3);
+        // 2D has none of what raised track stands on, or sunken track runs in.
+        const track = parts.slice(0, -4);
         expect(track.map(p => p.color.getHex())).toEqual([
             0x706860, 0xa8a8a0, 0xc0bab0, 0xa09a90, 0x5a5248, 0x6b3a1f,
             0x606060, 0xa8a8a0, 0x6b3a1f,
@@ -305,7 +306,7 @@ describe('TrackMaterials', () => {
             part.addEventListener('dispose', () => disposed.push(part));
         }
         m.dispose();
-        expect(disposed).toHaveLength(12);
+        expect(disposed).toHaveLength(13);
         expect(new Set(disposed)).toEqual(new Set(parts));
     });
 });
@@ -472,7 +473,7 @@ describe('TrackMaterials shaders', () => {
         expect(pull(m.detailRails)).toBe(pull(m.detailSleepers));
         // So do a viaduct's parapets, which hide them; nothing else does.
         expect(pull(m.girders)).toContain('pullForward(mvPosition, aSurface.w');
-        for (const part of [m.rails, m.piers, m.banks])
+        for (const part of [m.rails, m.piers, m.banks, m.tunnels])
             expect(pull(part)).not.toContain('pullForward');
         for (const part of [m.detailRails, m.detailSleepers, m.girders]) {
             expect(compiled(part).uniforms.uFovTan).toBe(m.uniforms.uFovTan);

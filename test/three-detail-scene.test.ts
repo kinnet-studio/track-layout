@@ -121,6 +121,7 @@ describe('TrackScene.updateDetail', () => {
             'batch:girders',
             'batch:piers',
             'batch:banks',
+            'batch:tunnels',
         ]);
         expect(radius()).toBe(150);
     });

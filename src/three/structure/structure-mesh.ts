@@ -205,7 +205,9 @@ export function loft(
         return [
             p.s,
             level ? hand * out : crest(k, points) - z,
-            foot === undefined ? ALOFT : Math.min(ALOFT, z - foot(points)),
+            level || foot === undefined
+                ? ALOFT
+                : Math.min(ALOFT, z - foot(points)),
             fourth ?? (behind === null ? NO_RAILS : behind - z),
         ];
     };
