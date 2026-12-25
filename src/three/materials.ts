@@ -19,6 +19,7 @@ import {
     bankLook,
     girderLook,
     pierLook,
+    tunnelLook,
 } from './structure/surfaces.js';
 
 /** The narrowest the ballast, slab and bed may look on screen, in pixels. */
@@ -695,6 +696,10 @@ export class TrackMaterials {
     readonly banks = lambert('banks', 0x7f9163, null, () =>
         bankLook(this.structures)
     );
+    /** Cuttings and tunnels, of the viaducts' concrete. */
+    readonly tunnels = lambert('tunnels', 0xbab7ae, null, () =>
+        tunnelLook(this.structures)
+    );
 
     /** Whether the polygon offsets have their factor; unset until `update`. */
     private offsetFactorOn: boolean | undefined;
@@ -769,6 +774,7 @@ export class TrackMaterials {
             this.girders,
             this.piers,
             this.banks,
+            this.tunnels,
         ];
     }
 

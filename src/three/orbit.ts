@@ -1,15 +1,22 @@
 import {
     Box2,
     type Box3,
+    BufferGeometry,
     Color,
+    DoubleSide,
+    Float32BufferAttribute,
     Mesh,
+    MeshBasicMaterial,
+    NotEqualStencilFunc,
     PlaneGeometry,
+    ReplaceStencilOp,
     ShaderMaterial,
     Vector2,
     Vector3,
 } from 'three';
 
 import type { BoardView } from './camera.js';
+import type { GroundOpening } from './structure/track-structures.js';
 
 /** The orbit camera's vertical field of view, in degrees. */
 export const ORBIT_FOV_DEG = 45;
@@ -163,13 +170,17 @@ void main() {
 }
 `;
 
+/** What the stencil buffer holds where the ground is open. */
+const OPEN = 1;
+
 /**
  * The ground plane, `GROUND_SINK` under 0 m, hidden until `fitGround` places it
  * and the view shows it. See-through, it writes no depth and takes no polygon offset, so
  * the track's offsets (−1…−5) win at 0 m. It draws after the transparent
  * sleeper decals, so track below 0 m is tinted whole. The grid is drawn in
  * its fragment shader rather than as lines: lines take no polygon offset and
- * would flicker against track at 0 m.
+ * would flicker against track at 0 m. It leaves out what `createOpeningMask`'s
+ * mesh has marked.
  */
 export function createGround(): Mesh<PlaneGeometry, ShaderMaterial> {
     const material = new ShaderMaterial({
@@ -184,6 +195,9 @@ export function createGround(): Mesh<PlaneGeometry, ShaderMaterial> {
         fragmentShader: GROUND_FRAGMENT,
         transparent: true,
         depthWrite: false,
+        stencilWrite: true,
+        stencilFunc: NotEqualStencilFunc,
+        stencilRef: OPEN,
     });
     const ground = new Mesh(new PlaneGeometry(1, 1), material);
     ground.name = 'ground';
@@ -198,4 +212,45 @@ export function fitGround(ground: Mesh, rect: Box2): void {
     const size = rect.getSize(new Vector2());
     ground.position.set(centre.x, centre.y, -GROUND_SINK);
     ground.scale.set(size.x, size.y, 1);
+}
+
+/**
+ * Marks where the ground plane is open, for it to leave out. It lies in the
+ * plane, draws nothing itself, and is opaque so that it comes before the plane.
+ */
+export function createOpeningMask(): Mesh<BufferGeometry, MeshBasicMaterial> {
+    const material = new MeshBasicMaterial({
+        side: DoubleSide,
+        colorWrite: false,
+        depthWrite: false,
+        depthTest: false,
+        stencilWrite: true,
+        stencilRef: OPEN,
+        stencilZPass: ReplaceStencilOp,
+    });
+    const mask = new Mesh<BufferGeometry, MeshBasicMaterial>(
+        new BufferGeometry(),
+        material
+    );
+    mask.name = 'openings';
+    mask.position.z = -GROUND_SINK;
+    mask.visible = false;
+    return mask;
+}
+
+/** Have `mask` cover `openings`, whose y points down. */
+export function fitOpenings(
+    mask: Mesh,
+    openings: readonly GroundOpening[]
+): void {
+    const positions: number[] = [];
+    for (const opening of openings) {
+        for (let i = 0; i < opening.length; i += 2)
+            positions.push(opening[i]!, -opening[i + 1]!, 0);
+    }
+    mask.geometry.dispose();
+    mask.geometry = new BufferGeometry().setAttribute(
+        'position',
+        new Float32BufferAttribute(positions, 3)
+    );
 }

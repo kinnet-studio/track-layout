@@ -472,7 +472,11 @@ function bedFaces(bedHalf: number, top: number): Face[] {
     ];
 }
 
-function buildCatenary(shape: SegmentShape, samples: SegmentSample[]) {
+function buildCatenary(
+    shape: SegmentShape,
+    samples: SegmentSample[],
+    bare: (s: number) => boolean
+) {
     const { curve } = shape;
     const mesh = new MeshBuilder({});
     const ballastHw = ballastHalfWidthForGauge(shape.gauge);
@@ -486,6 +490,7 @@ function buildCatenary(shape: SegmentShape, samples: SegmentSample[]) {
     const count = Math.max(1, Math.floor(curve.fullLength / MAST_SPACING));
     const half = MAST_SIZE / 2;
     for (let i = 0; i <= count; i++) {
+        if (bare((i / count) * curve.fullLength)) continue;
         let t = i === 0 ? 0 : 1;
         if (i > 0 && i < count) {
             const r = curve.advanceByDistance(
@@ -608,7 +613,10 @@ function mergeInto(a: BufferGeometry, b: BufferGeometry): BufferGeometry {
  * `bedWidth / 2`) and `aAlong` (arc length from t = 0, in metres). `rails`
  * carries `aRunning` (1 on a rail's top running strip, else 0).
  */
-export function buildSegmentGeometries(shape: SegmentShape): {
+export function buildSegmentGeometries(
+    shape: SegmentShape,
+    bare: (s: number) => boolean = () => false
+): {
     surface: BufferGeometry;
     rails: BufferGeometry;
     bed: BufferGeometry | null;
@@ -649,6 +657,8 @@ export function buildSegmentGeometries(shape: SegmentShape): {
         });
     }
 
-    const catenary = shape.electrified ? buildCatenary(shape, samples) : null;
+    const catenary = shape.electrified
+        ? buildCatenary(shape, samples, bare)
+        : null;
     return { surface, rails, bed, catenary };
 }

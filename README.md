@@ -412,7 +412,7 @@ needs the optional peer `three`, `>=0.186.1 <0.188`, and imports nothing from Pi
 - **`TrackScene`.** `new TrackScene(graph)` builds a three.js `Scene` that
   draws the laid track from one batched mesh per part (ballast, slab,
   sleepers, bed, rails and catenary), however many segments there are, so
-  three.js handles seven objects a frame whatever the layout's size, and five
+  three.js handles seven objects a frame whatever the layout's size, and six
   more while a `TrackView3D` orbits. It keeps
   them in step with the graph's add, remove, style and height events: before
   it is next rendered it replaces the segments that changed, and those next to
@@ -424,10 +424,16 @@ needs the optional peer `three`, `>=0.186.1 <0.188`, and imports nothing from Pi
       going on, so render after it, in the next frame say, as a
       `TrackView3D` does.
     - `setGround(sampler)` gives the ground's height, `getHeight(x, y)` in
-      metres at a point of the board, for what raised track stands on. Without
-      it the ground is flat at 0 m. Call it again when the heights change.
-    - `setScans({ concrete, concreteNormal, grass })` draws viaducts and
-      embankments with photographs, as three.js textures: Poly Haven's
+      metres at a point of the board, for what raised track stands on and
+      sunken track runs in. Without it the ground is flat at 0 m. Call it again
+      when the heights change.
+    - `openings` tells where cuttings leave no ground, while a `TrackView3D`
+      orbits: a list of `GroundOpening`s, each an array of triangles on the
+      board, `x, y` by `x, y`. Leave them out of any ground you draw yourself.
+      `onOpeningsChange(listener)` calls back when they change, just before a
+      render, and returns a function that stops it.
+    - `setScans({ concrete, concreteNormal, grass })` draws viaducts, tunnels
+      and embankments with photographs, as three.js textures: Poly Haven's
       [Concrete Wall 008](https://polyhaven.com/a/concrete_wall_008) (colour
       and OpenGL normal map) and
       [Grass Ground](https://polyhaven.com/a/grass_ground), whose panels and
@@ -450,7 +456,8 @@ needs the optional peer `three`, `>=0.186.1 <0.188`, and imports nothing from Pi
       `leaveOrbit()` comes back to the newest `setTopDown` view. Left drag or one finger rotates, right drag, Shift+drag or two
       fingers pan, and the wheel or a pinch zooms. The camera stays at most
       85° from straight down. A see-through ground plane with a 100 m grid
-      lies 2 cm under 0 m around the layout while orbiting.
+      lies 2 cm under 0 m around the layout while orbiting, open over
+      cuttings.
     - **Detail in orbit.** Within 150 m of the orbit camera the track is drawn
       in detail: rails with a head, web and foot, sleepers that stand up from
       the ballast, and turnouts with tapered blades, a frog, wing rails,
@@ -467,8 +474,15 @@ needs the optional peer `three`, `>=0.186.1 <0.188`, and imports nothing from Pi
       the tracks below, on a portal if need be, and the girder gets thinner
       over a track that needs the room. They are built over a few frames,
       nearest first, for the whole layout, follow edits and `setGround`, and
-      have a plainer version for where a pixel covers more than 15 cm. There
-      are no tunnels: track under the ground is just drawn there.
+      have a plainer version for where a pixel covers more than 15 cm.
+    - **Cuttings and tunnels.** While orbiting, track 0.2 m or more below the
+      ground runs between the concrete walls of a cutting, and from 5 m on (6.5
+      m where it is electrified) in a tunnel with a headwall over its mouth. A
+      cutting has a roof where a track crosses close above it. Tracks side by
+      side share one, at turnouts and crossings too. From outside a tunnel's
+      roof and near wall don't show, so its track does; they do from inside.
+      The overhead wire has no masts in a tunnel. They are built as viaducts
+      are.
     - **Turnouts.** A joint side with two or more tracks is drawn as a
       turnout, worked out from their curves: left, right, wye, curved or
       three-way. The blades lie for the straightest branch, and for the

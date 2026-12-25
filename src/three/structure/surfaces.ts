@@ -16,7 +16,8 @@ import { grainTexture } from './grain.js';
  *  x  metres along the bridge, or around a column
  *  y  metres down from the edge that rain runs off; across, on a level face
  *  z  metres up from the foot, or `ALOFT` for what doesn't stand on the ground
- *  w  metres up to the rails that it stands before, or `NO_RAILS`
+ *  w  metres up to the rails that it stands before, or `NO_RAILS`; how light it
+ *     is, on a cutting or tunnel
  */
 
 /** `aSurface.z` well off the ground (m). */
@@ -258,6 +259,17 @@ const PIER_MAIN = /* glsl */ `
     vec2 relief;
     diffuseColor.rgb = concrete(diffuseColor.rgb, panelLines(), relief);`;
 
+/**
+ * Cuttings and tunnels are cast in lengths as girders are, and get no daylight
+ * where they have a roof.
+ */
+const TUNNEL_MAIN = /* glsl */ `
+    vec2 relief;
+    float joints = abs(vFacing) > 0.7
+        ? 0.0
+        : 0.5 * lines(vSurface.x, ${f(size)}, 0.03);
+    diffuseColor.rgb = concrete(diffuseColor.rgb, joints, relief) * vLight;`;
+
 /** Grass on the slopes, gravel on the level, and concrete where it is cut off. */
 const BANK_PARS = /* glsl */ `${PANELS}
 uniform sampler2D uGrass;
@@ -320,3 +332,14 @@ export const bankLook = (textures: StructureTextures) =>
         { uGravel: 0x8a8375, uSoil: 0x8a7a5c, uWall: 0xb4b2ab },
         BANK_PARS
     );
+/** The look of cuttings and tunnels. */
+export function tunnelLook(textures: StructureTextures): Extension {
+    const pars = '\nvarying float vLight;';
+    const look = drawnWith(textures, TUNNEL_MAIN, {}, pars);
+    return {
+        ...look,
+        vertexPars: look.vertexPars + pars,
+        vertexMain: `${look.vertexMain}
+    vLight = aSurface.w;`,
+    };
+}

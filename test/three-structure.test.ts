@@ -53,7 +53,7 @@ describe('what track stands on', () => {
 
     it('is one kind on the level, by the height', () => {
         for (const [height, kind] of [
-            [-3, 'ground'],
+            [-0.1, 'ground'],
             [0, 'ground'],
             [0.34, 'ground'],
             [0.35, 'embankment'],

@@ -485,6 +485,16 @@ describe('catenary', () => {
         );
     });
 
+    it('leaves out the masts where there is no room for them', () => {
+        const { catenary } = buildSegmentGeometries(
+            shape({ curve: STRAIGHT(100), electrified: true }),
+            s => s > 20 && s < 80
+        );
+        expect(mastCentres(catenary!).map(m => m.x)).toEqual([0, 100]);
+        const wire = verts(catenary!).filter(v => Math.abs(v.y) < 0.03);
+        expect(Math.max(...wire.map(v => v.x))).toBeCloseTo(100, 6);
+    });
+
     it('stands masts and hangs the wire over the bends between slopes', () => {
         const elevation = {
             from: 0,

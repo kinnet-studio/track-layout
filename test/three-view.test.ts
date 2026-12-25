@@ -239,7 +239,7 @@ describe('TrackView3D while orbiting', () => {
         expect(frames).toBeGreaterThan(20);
         expect(render).toHaveBeenCalledTimes(1 + frames);
         expect(radius()).toBe(150);
-        expect(scene.scene.children).toHaveLength(13);
+        expect(scene.scene.children).toHaveLength(14);
 
         view.leaveOrbit();
         expect(view.renderIfNeeded()).toBe(true);
@@ -249,6 +249,48 @@ describe('TrackView3D while orbiting', () => {
 
         now.mockRestore();
         view.dispose();
+        scene.dispose();
+        info.mockRestore();
+    });
+
+    it('opens the ground over cuttings, and closes it on leaving', () => {
+        const info = spyOn(console, 'info').mockImplementation(() => {});
+        const graph = new TrackGraph();
+        const [a, b] = [0, 100].map(x =>
+            graph.createNewEmptyJoint({ x, y: 0 }, { x: 1, y: 0 }, -3)
+        ) as [number, number];
+        graph.connectJoints(a, b, [{ x: 50, y: 0 }], 1.067);
+        const scene = new TrackScene(graph);
+        const view = new TrackView3D(fakeCanvas(), scene, {
+            autoRender: false,
+        });
+        const mask = view['_openings'];
+        let marked = 0;
+        spyOn(view['_renderer'], 'render').mockImplementation(() => {
+            marked = mask.geometry.getAttribute('position')?.count ?? 0;
+        });
+        view.setTopDown({
+            position: { x: 0, y: 0 },
+            zoomLevel: 10,
+            rotation: 0,
+            viewPortWidth: 800,
+            viewPortHeight: 600,
+        });
+        view.renderIfNeeded();
+        expect(marked).toBe(0);
+        view.enterOrbit();
+        expect(mask.visible).toBe(true);
+        let frames = 0;
+        while (view.renderIfNeeded()) expect(++frames).toBeLessThan(1000);
+        expect(marked).toBeGreaterThan(0);
+        view.leaveOrbit();
+        expect(mask.visible).toBe(false);
+        view.renderIfNeeded();
+        expect(marked).toBe(0);
+        view.dispose();
+        // It no longer listens.
+        scene.updateDetail(view['_orbitCamera'].position);
+        expect(mask.geometry.getAttribute('position')?.count ?? 0).toBe(0);
         scene.dispose();
         info.mockRestore();
     });

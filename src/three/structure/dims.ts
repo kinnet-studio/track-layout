@@ -1,13 +1,16 @@
 /**
- * The sizes, in metres, of what raised track stands on. Heights above the
- * ground are the ballast top's, which is the layout's height; a deck or an
- * embankment is measured from its own top, at the ballast's foot.
+ * The sizes, in metres, of what raised track stands on and sunken track runs
+ * in. Heights above the ground, and depths below it, are the ballast top's,
+ * which is the layout's height; a deck, an embankment or a cutting is measured
+ * from its own top or floor, at the ballast's foot.
  */
 
 /** From this height above the ground track stands on an embankment. */
 export const EMBANKMENT_FROM = 0.35;
 /** From this height above the ground track stands on a viaduct. */
 export const VIADUCT_FROM = 1.5;
+/** From this depth below the ground track runs in a cutting. */
+export const CUTTING_FROM = 0.2;
 /** A shorter stretch between two alike is like them. */
 export const SHORT_RUN = 10;
 
@@ -95,6 +98,42 @@ export const PIER = {
     tight: 1.7,
     /** How far to a side of the bridge a portal's columns may stand. */
     portal: 16,
+};
+
+/** A cutting, and a tunnel, which has the same floor and walls. */
+export const TRENCH = {
+    /** From the track's centreline to the wall. */
+    half: 2.5,
+    /** A neighbour's this much further away is joined all the same. */
+    fill: 0.5,
+    /** The wall's thickness, and how high its kerb stands out of the ground. */
+    wall: 0.4,
+    kerb: 0.3,
+    /** How far it goes on past the end of a track. */
+    pastEnd: 1,
+    /** Ground that falls more than this for each metre across is a cliff. */
+    cliff: 2,
+};
+
+export const TUNNEL = {
+    /** From the ballast top to the roof, without and with a contact wire. */
+    clear: 4.6,
+    wired: 6.1,
+    /** The roof's thickness. */
+    roof: 0.4,
+    /** The lowest a roof comes under other track, and how fast it rises beside. */
+    lowest: 3,
+    rises: 1 / 4,
+    /**
+     * Track that crosses this near over a cutting needs a roof under it; on an
+     * embankment, as near as its slopes come.
+     */
+    under: 3,
+    /** The most a headwall stands up over the roof. */
+    headwall: 3,
+    /** How light its inside is, to a cutting's 1, and the walls' cut tops. */
+    dark: 0.6,
+    cut: 1.25,
 };
 
 /** A pixel that covers more than this (m) gets the plain version. */

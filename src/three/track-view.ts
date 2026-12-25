@@ -16,7 +16,9 @@ import {
     ORBIT_FOV_DEG,
     ORBIT_MAX_POLAR,
     createGround,
+    createOpeningMask,
     fitGround,
+    fitOpenings,
     groundRect,
     orbitNearFar,
     orbitPoseFrom,
@@ -93,8 +95,8 @@ export type TrackView3DOptions = {
  * It shows the track straight down, lined up with the board camera given to
  * `setTopDown`, or, between `enterOrbit` and `leaveOrbit`, from a perspective
  * camera the user turns with `OrbitControls` on the canvas. While orbiting, a
- * see-through ground plane with a 100 m grid lies just under 0 m around the layout, and
- * the track near the camera is drawn in detail. The detail is built over a few
+ * see-through ground plane with a 100 m grid lies just under 0 m around the layout, open
+ * over cuttings, and the track near the camera is drawn in detail. The detail is built over a few
  * frames, so the view keeps rendering until it is done.
  *
  * The view adds its lights and the ground to the scene, and takes them out on
@@ -111,9 +113,12 @@ export class TrackView3D {
     /** The lights and the ground, added to the scene as one group. */
     private readonly _extras = new Group();
     private readonly _ground = createGround();
+    /** Marks where the ground is open. */
+    private readonly _openings = createOpeningMask();
     private readonly _autoRender: boolean;
     private readonly _lostListeners = new Set<() => void>();
     private readonly _offSceneChange: () => void;
+    private readonly _offOpeningsChange: () => void;
     /** The last `setTopDown` view; null until the first. */
     private _view: BoardView | null = null;
     /** Set while orbiting. */
@@ -151,6 +156,8 @@ export class TrackView3D {
                 canvas: _canvas,
                 alpha: true,
                 antialias: true,
+                // For the openings in the ground.
+                stencil: true,
                 preserveDrawingBuffer: false,
             });
         } catch (cause) {
@@ -169,12 +176,17 @@ export class TrackView3D {
         this._extras.add(
             new AmbientLight(0xffffff, AMBIENT_INTENSITY),
             sun,
-            this._ground
+            this._ground,
+            this._openings
         );
         _scene.scene.add(this._extras);
 
         _canvas.addEventListener('webglcontextlost', this._onContextLost);
         this._offSceneChange = _scene.onChange(this._onSceneChange);
+        // They change just before a render, or as orbiting ends.
+        this._offOpeningsChange = _scene.onOpeningsChange(() =>
+            fitOpenings(this._openings, _scene.openings)
+        );
         this.requestRender();
     }
 
@@ -265,6 +277,7 @@ export class TrackView3D {
 
         this._fitGround();
         this._ground.visible = true;
+        this._openings.visible = true;
         this.requestRender();
     }
 
@@ -277,6 +290,7 @@ export class TrackView3D {
         this._controls = null;
         this._scene.clearDetail();
         this._ground.visible = false;
+        this._openings.visible = false;
         this.requestRender();
     }
 
@@ -349,13 +363,16 @@ export class TrackView3D {
         );
         this._offSceneChange();
         this.leaveOrbit();
+        this._offOpeningsChange();
         this._lostListeners.clear();
         this._extras.removeFromParent();
         for (const child of this._extras.children) {
             if (child instanceof Light) child.dispose();
         }
-        this._ground.geometry.dispose();
-        this._ground.material.dispose();
+        for (const { geometry, material } of [this._ground, this._openings]) {
+            geometry.dispose();
+            material.dispose();
+        }
         this._renderer.dispose();
         // Free the context now rather than at garbage collection: browsers
         // allow only a few at once and drop the oldest, which may be another

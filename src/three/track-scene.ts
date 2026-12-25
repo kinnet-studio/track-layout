@@ -7,8 +7,12 @@ import { TrackDetail } from './detail/track-detail.js';
 import { buildSegmentGeometries, segmentShapeOf } from './geometry.js';
 import { ALL_DETAIL, TrackMaterials } from './materials.js';
 import { type BatchHandle, SegmentBatch } from './segment-batch.js';
+import type { FootingRun } from './structure/footing.js';
 import type { StructureScans } from './structure/surfaces.js';
-import { TrackStructures } from './structure/track-structures.js';
+import {
+    type GroundOpening,
+    TrackStructures,
+} from './structure/track-structures.js';
 
 export type PartName =
     | 'ballast'
@@ -66,8 +70,8 @@ type SegmentEntry = {
  *
  * Between `updateDetail` and `clearDetail` two more meshes hold detailed track
  * around the camera, which the materials show in place of the simple rails and
- * sleepers there, and three more what raised track stands on: viaducts, their
- * piers and embankments.
+ * sleepers there, and four more what raised track stands on, viaducts, their
+ * piers and embankments, and what sunken track runs in, cuttings and tunnels.
  */
 export class TrackScene {
     readonly scene = new Scene();
@@ -81,10 +85,14 @@ export class TrackScene {
     /** Joints whose slope may have changed. */
     private readonly _joints = new Set<number>();
     private readonly _listeners = new Set<() => void>();
+    private readonly _openingListeners = new Set<() => void>();
     private readonly _unsubscribes: Array<() => void>;
     /** Set from the first `updateDetail` to `clearDetail`. */
     private _detail: TrackDetail | null = null;
     private _structures: TrackStructures | null = null;
+    private _openings: readonly GroundOpening[] = [];
+    /** Where electrified segments run in a tunnel, which has no masts. */
+    private readonly _tunnels = new Map<number, readonly FootingRun[]>();
     private _ground: TerrainSampler | null = null;
     /** Whether the detail, or the structures, had more to build. */
     private _busy = { detail: false, structures: false };
@@ -145,7 +153,8 @@ export class TrackScene {
      * The ground's height (m) at a point of the board, as the layout's y points
      * down; null for flat ground at 0, as it is at first. Track 0.35 m above it
      * and more stands on an embankment while orbiting, and from 1.5 m on a
-     * viaduct. Call it again when the heights change, with the same sampler or
+     * viaduct. Track 0.2 m below it and more runs in a cutting, and from about
+     * 5 m on in a tunnel. Call it again when the heights change, with the same sampler or
      * another.
      */
     setGround(ground: TerrainSampler | null): void {
@@ -156,8 +165,26 @@ export class TrackScene {
     }
 
     /**
-     * Photographs of concrete and grass for viaducts and embankments; null for
-     * plain ones, as they are at first. They stay the caller's to dispose of.
+     * Where cuttings leave no ground, while orbiting: leave that out of what is
+     * drawn for the ground. Each is a list of triangles on the board, `x, y` by
+     * `x, y`, with y down as the layout's. Triangles may overlap. It is the same
+     * array until the openings change.
+     */
+    get openings(): readonly GroundOpening[] {
+        return this._openings;
+    }
+
+    /** Calls `listener` after `openings` has changed, once they are all known. */
+    onOpeningsChange(listener: () => void): () => void {
+        this._openingListeners.add(listener);
+        return () => {
+            this._openingListeners.delete(listener);
+        };
+    }
+
+    /**
+     * Photographs of concrete and grass for viaducts, tunnels and embankments;
+     * null for plain ones, as they are at first. They stay the caller's to dispose of.
      */
     setScans(scans: StructureScans | null): void {
         if (this._disposed) return;
@@ -190,7 +217,8 @@ export class TrackScene {
             this._graph,
             this.materials,
             this._ground,
-            this.scene
+            this.scene,
+            (n, runs) => this._takeTunnels(n, runs)
         );
         // Two at work share the time.
         const { detail, structures } = this._busy;
@@ -199,6 +227,7 @@ export class TrackScene {
             detail: this._detail.update(camera, pixel, share),
             structures: this._structures.update(camera, pixel, share),
         };
+        this._setOpenings(this._structures.openings);
         // The materials hide the simple track there, pixel by pixel. Don't
         // even draw the segments that would vanish altogether.
         const { uDetailRadius } = this.materials.uniforms;
@@ -208,13 +237,17 @@ export class TrackScene {
         return this._busy.detail || this._busy.structures;
     }
 
-    /** @internal Free the detailed track, and what raised track stands on. */
+    /** @internal Free the detailed track, and what it stands on or runs in. */
     clearDetail(): void {
         if (this._detail === null) return;
         this._detail.dispose();
         this._detail = null;
         this._structures?.dispose();
         this._structures = null;
+        const bare = [...this._tunnels.keys()];
+        this._tunnels.clear();
+        for (const n of bare) this._build(n);
+        this._setOpenings([]);
         for (const { parts } of this._entries.values())
             this._showSimple(parts, true);
     }
@@ -244,6 +277,7 @@ export class TrackScene {
         this._changed.clear();
         this._joints.clear();
         this._listeners.clear();
+        this._openingListeners.clear();
         this.materials.dispose();
     }
 
@@ -296,10 +330,16 @@ export class TrackScene {
         this._discard(n);
         const segment =
             this._graph.trackCurveManager.getTrackSegmentWithJoints(n);
-        if (!segment) return;
+        if (!segment) {
+            this._tunnels.delete(n);
+            return;
+        }
         const heights = this._graph.getSegmentHeights(n)!;
         const shape = segmentShapeOf(segment, heights);
-        const built = buildSegmentGeometries(shape);
+        const tunnels = this._tunnels.get(n) ?? [];
+        const built = buildSegmentGeometries(shape, s =>
+            tunnels.some(({ from, to }) => s >= from && s <= to)
+        );
         const slab = shape.trackStyle === 'slab';
         const placements: Array<[PartName, BufferGeometry]> = [
             [slab ? 'slab' : 'ballast', built.surface],
@@ -321,6 +361,33 @@ export class TrackScene {
         }
         const joints = [segment.t0Joint, segment.t1Joint] as const;
         this._entries.set(n, { parts, box, joints, heights });
+    }
+
+    /** Take in what segment `n` runs in, as far as its masts go. */
+    private _takeTunnels(n: number, runs: readonly FootingRun[]): void {
+        const segment =
+            this._graph.trackCurveManager.getTrackSegmentWithJoints(n);
+        const tunnels = segment?.electrified
+            ? runs.filter(({ kind }) => kind === 'tunnel')
+            : [];
+        const before = this._tunnels.get(n) ?? [];
+        const same =
+            before.length === tunnels.length &&
+            before.every(
+                ({ from, to }, i) =>
+                    from === tunnels[i]!.from && to === tunnels[i]!.to
+            );
+        if (same) return;
+        if (tunnels.length > 0) this._tunnels.set(n, tunnels);
+        else this._tunnels.delete(n);
+        this._build(n);
+    }
+
+    private _setOpenings(openings: readonly GroundOpening[]): void {
+        const none = openings.length === 0 && this._openings.length === 0;
+        if (none || openings === this._openings) return;
+        this._openings = openings;
+        for (const listener of [...this._openingListeners]) listener();
     }
 
     /** Take segment `n` out of its batches, if it is in them. */

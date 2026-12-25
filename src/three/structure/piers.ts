@@ -7,6 +7,7 @@ import {
     PIER,
     ROOM,
     SAME_DECK,
+    TRENCH,
 } from './dims.js';
 import { type Line, lineAt, linesOf, placeOn } from './lines.js';
 import { deckSide } from './sides.js';
@@ -51,6 +52,8 @@ const NEAR_END = 8;
 const DECK_ROOM = DECK.half + 0.3;
 /** The same where the two decks share the space beside each other (m). */
 const SHARED_ROOM = 1.9;
+/** From a sunken track to a column beside its cutting (m). */
+const BESIDE_TRENCH = TRENCH.half + TRENCH.wall + 0.05;
 /** From a train's middle to its side, with room to spare (m). */
 const TRAIN = 1.7;
 /** The least height a head widens over, and the most of a column's (m). */
@@ -152,8 +155,10 @@ class Clearance {
         return this._each(at, across, along, (q, n) => {
             if (q.z + ROOM.above < foot || q.z - DECK.depth > under)
                 return Infinity;
-            if (this._site.footing(n, q.s) !== 'viaduct')
-                return tight ? PIER.tight : PIER.clear;
+            const footing = this._site.footing(n, q.s);
+            if (footing === 'cutting' || footing === 'tunnel')
+                return BESIDE_TRENCH;
+            if (footing !== 'viaduct') return tight ? PIER.tight : PIER.clear;
             const lower = p.z - q.z;
             if (lower >= CLEAR_ABOVE) return DECK_ROOM - (tight ? 0.2 : 0);
             if (lower > SAME_DECK) return SHARED_ROOM;
