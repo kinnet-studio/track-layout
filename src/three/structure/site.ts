@@ -10,7 +10,9 @@ import {
     ALONGSIDE,
     CLEAR_ABOVE,
     DECK,
+    EMBANKMENT,
     EMBANKMENT_FROM,
+    INTO_GROUND,
     PARTING,
     ROOM,
     SAME_DECK,
@@ -98,6 +100,11 @@ export class Site {
         return groundAt(this._ground, x, y);
     }
 
+    /** How far an embankment's slopes go on into the ground, if it's uneven. */
+    get intoGround(): number {
+        return this._ground === null ? 0 : INTO_GROUND;
+    }
+
     /** Segment `n`'s extent from above, in scene coordinates. */
     box(n: number): FlatBox | undefined {
         return this._boxes.get(n);
@@ -161,13 +168,17 @@ export class Site {
             const beside = q.away - 2 * half - wall;
             const crosses = Math.abs(p.hx * q.hy - p.hy * q.hx) > ALONGSIDE;
             if (!crosses && q.z - p.z < CLEAR_ABOVE) continue;
-            if (this._bareFooting(m, q.s) === 'viaduct') continue;
+            const over = this._bareFooting(m, q.s);
+            if (over === 'viaduct') continue;
+            let under = q.z - this.trackDepth(m) - TUNNEL.roof;
+            // An embankment goes down to the ground, or into it.
+            if (over === 'embankment') {
+                const down = Math.max(TUNNEL.roof, this.intoGround);
+                under = Math.min(under, this.groundAt(p.x, p.y) - down);
+            }
             soffit = Math.min(
                 soffit,
-                Math.max(
-                    p.z + TUNNEL.lowest,
-                    q.z - this.trackDepth(m) - TUNNEL.roof
-                ) +
+                Math.max(p.z + TUNNEL.lowest, under) +
                     Math.max(0, beside) * TUNNEL.rises
             );
         }
@@ -385,10 +396,9 @@ export class Site {
         if (!runs.some(({ kind }) => kind === 'cutting')) return runs;
         const path = this.path(n);
         const roofed = (s: number) => {
-            for (const { q, m } of this._over(n, path.at(s))) {
-                if (q.away >= TUNNEL.under) continue;
-                if (this._bareFooting(m, q.s) !== 'viaduct') return true;
-            }
+            const p = path.at(s);
+            for (const { q, m } of this._over(n, p))
+                if (q.away < this._needsRoof(p, q, m)) return true;
             return false;
         };
         const found: FootingRun[] = [];
@@ -421,6 +431,26 @@ export class Site {
             add(was ? 'tunnel' : 'cutting', start, to);
         }
         return found;
+    }
+
+    /**
+     * How near `p`, on a cutting's track, segment `m` has to be where it is
+     * well above at `q` for the cutting to need a roof.
+     */
+    private _needsRoof(p: PathPoint, q: Near, m: number): number {
+        const kind = this._bareFooting(m, q.s);
+        if (kind === 'viaduct') return 0;
+        let reach = TUNNEL.under;
+        if (kind === 'embankment') {
+            const top = q.z - this.trackDepth(m);
+            const high = top - this.groundAt(p.x, p.y) + this.intoGround;
+            const slope = EMBANKMENT.half + high * EMBANKMENT.slope;
+            reach = Math.max(reach, slope + TRENCH.wall);
+        }
+        // Askew, it is nearer at one of the walls.
+        const crosses = Math.abs(p.hx * q.hy - p.hy * q.hx) > ALONGSIDE;
+        const askew = crosses ? Math.abs(p.hx * q.hx + p.hy * q.hy) : 0;
+        return reach + askew * (TRENCH.half + TRENCH.wall);
     }
 
     /** How far out along (nx, ny) from `p` segment `n` is as near as `p` is. */

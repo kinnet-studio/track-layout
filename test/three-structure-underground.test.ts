@@ -125,6 +125,50 @@ describe('what track below the ground runs in', () => {
         expect(runs[1]![2]).toBeCloseTo(53, 1);
     });
 
+    it('is roofed as far as the slopes of an embankment over it go', () => {
+        const n = straight(0, 100, 0, [-4, -4]);
+        new Layer(graph).segment(
+            [50, -40],
+            Math.PI / 2,
+            [50, 40],
+            Math.PI / 2,
+            [1.3, 1.3]
+        );
+        // Its top is 1.7 m wide to a side at 1 m, and there is the headwall.
+        const [, roof] = kinds(n);
+        expect(roof![0]).toBe('tunnel');
+        expect(50 - roof![1]).toBeCloseTo(1.7 + 1.5 + 0.4, 1);
+        expect(roof![2] - 50).toBeCloseTo(1.7 + 1.5 + 0.4, 1);
+        // On terrain they go on into the ground.
+        const site = newSite({ getHeight: () => 0 });
+        const [, deeper] = kinds(n, site);
+        expect(50 - deeper![1]).toBeCloseTo(1.7 + 1.5 * 1.5 + 0.4, 1);
+        // Neither comes through the roof.
+        const soffit = (site: Site) =>
+            site.cavity(n, site.path(n).at(50)).soffit;
+        expect(soffit(newSite())).toBeCloseTo(-0.4, 6);
+        expect(soffit(site)).toBeCloseTo(-0.5, 6);
+    });
+
+    it('is roofed from wall to wall under track that crosses askew', () => {
+        const n = straight(0, 100, 0, [-4, -4]);
+        const a = Math.PI / 4;
+        const over = new Layer(graph).segment(
+            [20, -30],
+            a,
+            [80, 30],
+            a,
+            [0, 0]
+        );
+        const site = newSite();
+        const [, roof] = kinds(n, site);
+        expect(roof![0]).toBe('tunnel');
+        for (const s of [roof![1], roof![2]]) {
+            for (const wall of [-2.9, 2.9])
+                expect(site.nearest(over, s, wall).away).toBeGreaterThan(2.9);
+        }
+    });
+
     it('is not roofed under a viaduct, or beside track that stays up', () => {
         const n = straight(0, 100, 0, [-4, -4]);
         const over = new Layer(graph);

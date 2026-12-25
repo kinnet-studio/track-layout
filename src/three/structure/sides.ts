@@ -1,5 +1,5 @@
 import type { PathPoint } from '../detail/segment-path.js';
-import { CUTTING_FROM, DECK, EMBANKMENT, INTO_GROUND, TRENCH } from './dims.js';
+import { CUTTING_FROM, DECK, EMBANKMENT, TRENCH } from './dims.js';
 import type { Footing } from './footing.js';
 import type { Deck, Hand, Limit, Site } from './site.js';
 
@@ -104,7 +104,7 @@ export function bankSide(
     const nx = -p.hy * hand;
     const ny = p.hx * hand;
     const groundAt = (u: number) => site.groundAt(p.x + nx * u, p.y + ny * u);
-    const into = site.ground === null ? 0 : INTO_GROUND;
+    const into = site.intoGround;
     const { half, slope, fill, furthest } = EMBANKMENT;
 
     // Where the slope meets the ground, which may slope itself.

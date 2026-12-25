@@ -122,7 +122,10 @@ export const TUNNEL = {
     /** The lowest a roof comes under other track, and how fast it rises beside. */
     lowest: 3,
     rises: 1 / 4,
-    /** Track this near a cutting's, and well above it, needs a roof under it. */
+    /**
+     * Track this near a cutting's, and well above it, needs a roof under it; on
+     * an embankment, as near as its slopes come.
+     */
     under: 3,
     /** The most a headwall stands up over the roof. */
     headwall: 3,
