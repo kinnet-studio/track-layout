@@ -1,5 +1,6 @@
 import type { PathPoint } from '../detail/segment-path.js';
-import { DECK, EMBANKMENT, INTO_GROUND } from './dims.js';
+import { CUTTING_FROM, DECK, EMBANKMENT, INTO_GROUND, TRENCH } from './dims.js';
+import type { Footing } from './footing.js';
 import type { Deck, Hand, Site } from './site.js';
 
 /** Side by side, the two decks run a little into each other (m). */
@@ -38,6 +39,22 @@ export type BankSide = {
     foot: number;
     footZ: number;
     wallZ: number;
+};
+
+/**
+ * One side of a cutting or tunnel at a point of a track. It has wall from the
+ * floor up to `low` and from `high` to the top; in between it is open to the
+ * space that the track beside it runs in.
+ */
+export type TrenchSide = {
+    edge: Edge;
+    /** How far out it goes. */
+    reach: number;
+    floor: number;
+    low: number;
+    high: number;
+    /** The roof's height or, in a cutting, that of the wall with its kerb. */
+    top: number;
 };
 
 /** The side of the deck `own` that segment `n` has at `p`. */
@@ -143,4 +160,68 @@ export function bankSide(
         footZ: cut,
         wallZ: wallTo(cut),
     };
+}
+
+/** The least that a kerb stands out of the ground, where a cutting starts (m). */
+const KERB_FROM = 0.03;
+
+/** The side that segment `n` has at `p` of the `kind` of space it runs in. */
+export function trenchSide(
+    site: Site,
+    n: number,
+    p: PathPoint,
+    hand: Hand,
+    kind: Footing
+): TrenchSide {
+    const { half, fill, wall, kerb } = TRENCH;
+    const { floor, soffit } = site.cavity(n, p, kind);
+    /** The ground's height at a wall there, no lower than the floor. */
+    const groundBy = (out: number) => {
+        const [near, far] = [out, out + wall].map(u =>
+            site.groundAt(p.x - p.hy * hand * u, p.y + p.hx * hand * u)
+        ) as [number, number];
+        return Math.max(floor, near, far);
+    };
+    const kerbed = (out: number) => {
+        const ground = groundBy(out);
+        const deep = ground - p.z - CUTTING_FROM;
+        return ground + Math.min(kerb, Math.max(KERB_FROM, deep));
+    };
+
+    const limit = site.limit(n, p, hand, half + fill);
+    if (limit === null || (!limit.level && limit.at >= half)) {
+        const top = soffit ?? kerbed(half);
+        return { edge: 'open', reach: half, floor, low: top, high: top, top };
+    }
+    const { at: reach, segment, s, level } = limit;
+    const q = site.path(segment).at(s);
+    const footing = site.footing(segment, s);
+    if (footing !== 'cutting' && footing !== 'tunnel') {
+        // Its rails may be nearer than a kerb is wide, so there is none.
+        const top = soffit ?? Math.max(groundBy(reach), q.z - TRENCH.floor);
+        return { edge: 'flush', reach, floor, low: top, high: top, top };
+    }
+    const other = site.cavity(segment, q, footing);
+    if (level) {
+        const even = (floor + other.floor) / 2;
+        if ((soffit === null) === (other.soffit === null)) {
+            const top = soffit === null ? even : (soffit + other.soffit!) / 2;
+            return {
+                edge: 'joined',
+                reach: reach + LAP,
+                floor: even,
+                low: even,
+                high: top,
+                top,
+            };
+        }
+        // Under the ground one is roofed, and the other is open to the sky.
+        const top = soffit ?? kerbed(reach);
+        const high = soffit ?? Math.min(top, other.soffit!);
+        return { edge: 'flush', reach, floor: even, low: even, high, top };
+    }
+    const top = soffit ?? groundBy(reach);
+    const low = Math.min(top, Math.max(floor, other.floor));
+    const high = Math.min(top, Math.max(low, other.soffit ?? Infinity));
+    return { edge: 'flush', reach, floor, low, high, top };
 }

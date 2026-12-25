@@ -3,19 +3,25 @@ import {
     type SegmentPath,
     samplePath,
 } from '../detail/segment-path.js';
+import type { Footing } from './footing.js';
 import {
     type BankSide,
     type DeckSide,
     type Edge,
+    type TrenchSide,
     bankSide,
     deckSide,
+    trenchSide,
 } from './sides.js';
 import type { Hand, Site } from './site.js';
 
-/** A cross-section of what a track stands on, with its two sides. */
+/** A cross-section of what a track stands on or runs in, with its two sides. */
 type Station<Side> = {
     p: PathPoint;
-    /** The heights in the middle: of the top, and of a girder's underside. */
+    /**
+     * The heights in the middle: of the top, and of a girder's underside. Of a
+     * tunnel, its floor's and its roof's; of a cutting, its floor's twice.
+     */
     top: number;
     under: number;
     left: Side;
@@ -23,6 +29,7 @@ type Station<Side> = {
 };
 export type DeckStation = Station<DeckSide>;
 export type BankStation = Station<BankSide>;
+export type TrenchStation = Station<TrenchSide>;
 
 /** How far a deck's edge may stray from the curve (m), in full and plain. */
 const STRAY = 0.02;
@@ -62,6 +69,27 @@ export function bankStations(
         const top = p.z - depth;
         const side = (hand: Hand) => bankSide(site, n, p, hand, top);
         return { p, top, under: top, left: side(1), right: side(-1) };
+    });
+}
+
+/** The stations of the cutting or tunnel over `from`…`to` of segment `n`. */
+export function trenchStations(
+    site: Site,
+    n: number,
+    kind: Footing,
+    from: number,
+    to: number
+): TrenchStation[] {
+    return stations(site, n, from, to, p => {
+        const { floor, soffit } = site.cavity(n, p, kind);
+        const side = (hand: Hand) => trenchSide(site, n, p, hand, kind);
+        return {
+            p,
+            top: floor,
+            under: soffit ?? floor,
+            left: side(1),
+            right: side(-1),
+        };
     });
 }
 
@@ -114,7 +142,7 @@ const differ = (
     Math.abs(a.right.reach - b.right.reach) > JUMP;
 
 /** Leaves out the stations that the ones beside them say as much as. */
-export function thinned<S extends DeckStation | BankStation>(
+export function thinned<S extends DeckStation | BankStation | TrenchStation>(
     stations: readonly S[],
     stray = STRAY
 ): S[] {
@@ -161,7 +189,12 @@ export function thinned<S extends DeckStation | BankStation>(
     return kept;
 }
 
-function numbers({ p, left, right, ...middle }: DeckStation | BankStation) {
+function numbers({
+    p,
+    left,
+    right,
+    ...middle
+}: DeckStation | BankStation | TrenchStation) {
     const { s, x, y } = p;
     const all = [s, x, y, middle.top, middle.under];
     for (const side of [left, right]) {

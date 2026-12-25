@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import type { TerrainSampler } from '../src/shared/terrain.js';
 import { TrackPaths } from '../src/three/detail/track-paths.js';
 import { planningPiers } from '../src/three/structure/piers.js';
-import { Site } from '../src/three/structure/site.js';
+import { trenchSide } from '../src/three/structure/sides.js';
+import { type Hand, Site } from '../src/three/structure/site.js';
 import { TrackGraph } from '../src/tracks/track.js';
 import { Layer } from './junction-layouts.js';
 
@@ -229,5 +230,132 @@ describe('the space track runs in', () => {
             [-1.5, -1.5]
         );
         expect(cavity(shallow, 50).soffit).toBeCloseTo(-1, 6);
+    });
+});
+
+describe('how far a cutting or tunnel reaches', () => {
+    /** Its side at `s` of segment `n`, to the left or right. */
+    const side = (n: number, s: number, hand: Hand, site = newSite()) => {
+        const p = site.path(n).at(s);
+        return trenchSide(site, n, p, hand, site.footing(n, s));
+    };
+
+    it('is its own width with nothing near, and walled all the way up', () => {
+        const cutting = straight(0, 100);
+        const tunnel = straight(0, 100, 100, [-10, -10]);
+        for (const hand of [1, -1] as const) {
+            const open = side(cutting, 50, hand);
+            expect(open).toMatchObject({ edge: 'open', reach: 2.5 });
+            expect(open.floor).toBeCloseTo(-3.3, 6);
+            expect(open.low).toBe(open.high);
+            expect(open.top).toBeCloseTo(0.3, 6);
+            const deep = side(tunnel, 50, hand);
+            expect(deep).toMatchObject({ edge: 'open', reach: 2.5 });
+            expect(deep.low).toBe(deep.high);
+            expect(deep.top).toBeCloseTo(-5.4, 6);
+        }
+    });
+
+    it('goes up to the ground at the wall', () => {
+        const n = straight(0, 100, 0, [0, 0]);
+        // The board's y points down: the ground rises to the left.
+        const site = newSite({ getHeight: (_, y) => 3 - y / 2 });
+        expect(side(n, 50, 1, site).top).toBeCloseTo(3 + 2.9 / 2 + 0.3, 6);
+        expect(side(n, 50, -1, site).top).toBeCloseTo(3 - 2.5 / 2 + 0.3, 6);
+    });
+
+    it('has hardly a kerb where it starts', () => {
+        const n = straight(0, 100, 0, [0, -5]);
+        const site = newSite();
+        expect(side(n, 4.1, 1, site).top).toBeLessThan(0.1);
+        expect(side(n, 30, 1, site).top).toBeCloseTo(0.3, 6);
+    });
+
+    it('is shared with a track beside it, whichever way that runs', () => {
+        for (const height of [-3, -10]) {
+            for (const backwards of [false, true]) {
+                const y = 100 * height + (backwards ? 50 : 0);
+                const a = straight(0, 100, y, [height, height]);
+                const b = straight(0, 100, y + 4, [height, height], backwards);
+                const inner = side(a, 50, 1);
+                expect(inner.edge).toBe('joined');
+                expect(inner.reach).toBeCloseTo(2, 1);
+                expect(inner.low).toBe(inner.floor);
+                expect(inner.high).toBe(inner.top);
+                expect(side(a, 50, -1).edge).toBe('open');
+                const other = side(b, 50, backwards ? 1 : -1);
+                expect(other.edge).toBe('joined');
+                expect(other.top).toBeCloseTo(inner.top, 6);
+            }
+        }
+    });
+
+    it('fills a narrow gap, but not a wide one', () => {
+        const a = straight(0, 100, 0);
+        straight(0, 100, 5.8);
+        expect(side(a, 50, 1).edge).toBe('joined');
+        const b = straight(0, 100, 100);
+        straight(0, 100, 107);
+        expect(side(b, 50, 1)).toMatchObject({ edge: 'open', reach: 2.5 });
+    });
+
+    it('has a wall up to the floor of higher track, which has none', () => {
+        const low = straight(0, 100, 0, [-4.5, -4.5]);
+        const high = straight(0, 100, 4, [-2, -2]);
+        const site = newSite();
+        const up = side(low, 50, 1, site);
+        expect(up).toMatchObject({ edge: 'flush' });
+        expect(up.reach).toBeCloseTo(2, 1);
+        expect(up.low).toBeCloseTo(-2.3, 6);
+        expect(up.high).toBe(up.top);
+        const down = side(high, 50, -1, site);
+        expect(down.edge).toBe('flush');
+        expect(down.low).toBe(down.floor);
+        expect(down.high).toBe(down.top);
+    });
+
+    it('is walled above the roof of a lower tunnel', () => {
+        const low = straight(0, 100, 0, [-9, -9]);
+        const high = straight(0, 100, 4, [-6, -6]);
+        const site = newSite();
+        // Its roof is at -4.4 and the other's at -1.4.
+        const down = side(high, 50, -1, site);
+        expect(down.low).toBe(down.floor);
+        expect(down.high).toBeCloseTo(-4.4, 6);
+        expect(down.top).toBeCloseTo(-1.4, 6);
+        const up = side(low, 50, 1, site);
+        expect(up.low).toBeCloseTo(-6.3, 6);
+        expect(up.high).toBe(up.top);
+    });
+
+    it('has a wall over the roof where a cutting runs beside a tunnel', () => {
+        const wired = straight(0, 100, 0, [-6, -6]);
+        electrify(wired);
+        const plain = straight(0, 100, 4, [-6, -6]);
+        const site = newSite();
+        expect(site.footing(wired, 50)).toBe('cutting');
+        expect(site.footing(plain, 50)).toBe('tunnel');
+        const open = side(wired, 50, 1, site);
+        expect(open.low).toBe(open.floor);
+        expect(open.high).toBeCloseTo(-1.4, 6);
+        expect(open.top).toBeCloseTo(0.3, 6);
+        const roofed = side(plain, 50, -1, site);
+        expect(roofed.low).toBe(roofed.floor);
+        expect(roofed.high).toBe(roofed.top);
+    });
+
+    it('has no kerb towards track on the ground beside it', () => {
+        const n = straight(0, 100, 0, [-3, -3]);
+        straight(0, 100, 4, [0, 0]);
+        const wall = side(n, 50, 1);
+        expect(wall.edge).toBe('flush');
+        expect(wall.top).toBeCloseTo(0, 6);
+        // Nor does what little there is of a wall get in the way of a branch.
+        const main = straight(0, 100, 50, [-0.1, -0.1]);
+        const dive = straight(0, 100, 51, [-0.3, -0.3]);
+        const site = newSite();
+        expect(site.footing(main, 50)).toBe('ground');
+        expect(site.footing(dive, 50)).toBe('cutting');
+        expect(side(dive, 50, -1, site).top).toBeLessThanOrEqual(0);
     });
 });
