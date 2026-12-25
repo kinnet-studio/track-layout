@@ -312,6 +312,8 @@ export class TrackRenderSystem {
 
     /** Maps each draw data key to its elevation band index (rebuilt on every reindex). */
     private _drawDataBandMap: Map<string, number> = new Map();
+    /** Whether pieces were removed since the last reindex; see {@link _reindexSoon}. */
+    private _reindexDue = false;
 
     /** Keys of preview drawables (ephemeral, re-created on each preview change). */
     private _previewKeys: string[] = [];
@@ -1729,6 +1731,7 @@ export class TrackRenderSystem {
 
     cleanup() {
         this._abortController.abort();
+        this._reindexDue = false;
 
         this._previewKeys.forEach(key => {
             const container = this._worldRenderSystem.removeFromBand(key);
@@ -2214,7 +2217,8 @@ export class TrackRenderSystem {
             this._tunnelCeilingMap.delete(key);
         }
 
-        this._reindexDrawData();
+        this._drawDataBandMap.delete(key);
+        this._reindexSoon();
     }
 
     /** Create or return the shared solid ballast texture with procedural rock detail. */
@@ -3310,6 +3314,23 @@ export class TrackRenderSystem {
     }
 
     /**
+     * Reindexes once the running code is done, so before the next frame. Many
+     * segments are removed one by one: renumbering all that are left after
+     * each would take time with the square of their number.
+     */
+    private _reindexSoon() {
+        if (this._reindexDue) {
+            return;
+        }
+        this._reindexDue = true;
+        queueMicrotask(() => {
+            if (this._reindexDue) {
+                this._reindexDrawData();
+            }
+        });
+    }
+
+    /**
      * Recompute z-indices for all persisted track drawables based on the
      * current draw order from the track curve manager.
      *
@@ -3317,6 +3338,7 @@ export class TrackRenderSystem {
      * elevation so ramps draw below constant-elevation tracks.
      */
     private _reindexDrawData() {
+        this._reindexDue = false;
         const drawDataOrder = this._trackCurveManager.persistedDrawData;
         this._drawDataBandMap.clear();
 

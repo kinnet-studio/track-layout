@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it, spyOn } from 'bun:test';
 
 import { RTree, Rectangle } from '../src/shared/r-tree.js';
 
@@ -159,4 +159,69 @@ describe('RTree removal', () => {
         expect(tree.getAllObjects()).toEqual(['new']);
         expect(tree.search(box)).toEqual(['new']);
     });
+});
+
+const EVERYWHERE = new Rectangle(-1e6, -1e6, 1e6, 1e6);
+
+/** How many boxes, of items and of nodes, a search of `box` looks at. */
+function boxesLookedAt(tree: RTree<number>, box: Rectangle): number {
+    const looks = spyOn(Rectangle.prototype, 'intersects');
+    try {
+        tree.search(box);
+        return looks.mock.calls.length;
+    } finally {
+        looks.mockRestore();
+    }
+}
+
+function treeOf(boxes: Rectangle[]): RTree<number> {
+    const tree = new RTree<number>();
+    boxes.forEach((box, i) => tree.insert(box, i));
+    return tree;
+}
+
+const each = (count: number, box: (i: number) => Rectangle) =>
+    Array.from({ length: count }, (_, i) => box(i));
+
+describe('RTree shape', () => {
+    const COUNT = 300;
+    // Straight track along an axis has a flat box: its area is 0, and so is
+    // the area of any stretch of the line.
+    const alongX = each(COUNT, i => new Rectangle(i * 30, 0, i * 30 + 30, 0));
+    const alongY = each(COUNT, i => new Rectangle(0, i * 30, 0, i * 30 + 30));
+    const layouts: [string, Rectangle[]][] = [
+        ['a straight line along x', alongX],
+        ['a straight line along y', alongY],
+        [
+            'boxes around one centre, growing',
+            each(COUNT, i => new Rectangle(-i, -i, i, i)),
+        ],
+        [
+            'boxes sharing a corner, as curves around one centre',
+            each(COUNT, i => new Rectangle(0, 0, 30 + i, 30 + i)),
+        ],
+        ['the same box again', each(COUNT, () => new Rectangle(0, 0, 30, 0))],
+    ];
+
+    for (const [name, boxes] of layouts) {
+        it(`stays small for ${name}`, () => {
+            // With two or more entries in every node there are fewer nodes
+            // than items.
+            const tree = treeOf(boxes);
+            expect(boxesLookedAt(tree, EVERYWHERE)).toBeLessThan(2 * COUNT);
+
+            boxes.slice(0, COUNT / 2).forEach((box, i) => tree.remove(box, i));
+            expect(boxesLookedAt(tree, EVERYWHERE)).toBeLessThan(COUNT);
+        });
+    }
+
+    for (const [name, boxes] of layouts.slice(0, 2)) {
+        it(`looks at few boxes to search one spot of ${name}`, () => {
+            const tree = treeOf(boxes);
+            const most = Math.max(
+                ...boxes.map(box => boxesLookedAt(tree, box))
+            );
+            expect(most).toBeLessThan(COUNT / 5);
+        });
+    }
 });

@@ -180,6 +180,65 @@ describe('TrackRenderSystem: laid track', () => {
     });
 });
 
+describe('TrackRenderSystem: removing track', () => {
+    /** Ten parallel segments at ground level, with the order numbers recorded. */
+    function parallelTrack() {
+        const { host, graph, renderer } = scene();
+        const segments = Array.from({ length: 10 }, (_, i) =>
+            layLine(graph, { x: 0, y: 5 * i }, { x: 100, y: 5 * i })
+        );
+        return {
+            graph,
+            renderer,
+            segments,
+            order: spyOn(host, 'setOrderInBand'),
+        };
+    }
+
+    it('renumbers the remaining pieces once when many go together', async () => {
+        const { graph, segments, order } = parallelTrack();
+
+        segments.slice(0, 7).forEach(s => graph.removeTrackSegment(s));
+        await Promise.resolve();
+
+        // The platforms' and previews' numbers count on these being the
+        // places among the pieces that are left.
+        const numbers = new Map(order.mock.calls);
+        const left = segments.slice(7).map(s => drawKey(s));
+        expect(left.map(key => numbers.get(key)).sort()).toEqual([0, 1, 2]);
+        expect(left.map(key => numbers.get(`__rail__${key}`)).sort()).toEqual([
+            0, 1, 2,
+        ]);
+        expect(order.mock.calls).toHaveLength(6);
+    });
+
+    it('knows at once that a removed piece has no band', () => {
+        const { graph, renderer, segments } = parallelTrack();
+        const band = (trackSegmentNumber: number) =>
+            renderer.getTrackBandIndex({
+                trackSegmentNumber,
+                tValInterval: { start: 0, end: 1 },
+            });
+        const ground = band(segments[1]!);
+
+        graph.removeTrackSegment(segments[0]!);
+
+        expect(band(segments[0]!)).toBeNull();
+        expect(band(segments[1]!)).toBe(ground);
+    });
+
+    it('renumbers nothing after a cleanup', async () => {
+        const { graph, renderer, segments, order } = parallelTrack();
+
+        graph.removeTrackSegment(segments[0]!);
+        order.mockClear();
+        renderer.cleanup();
+        await Promise.resolve();
+
+        expect(order).not.toHaveBeenCalled();
+    });
+});
+
 describe('TrackRenderSystem: display settings', () => {
     it('shows the simplified track below zoom 5 and the detailed track from 5', async () => {
         const { host, graph, camera } = scene();
