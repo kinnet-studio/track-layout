@@ -239,6 +239,79 @@ describe('TrackRenderSystem: removing track', () => {
     });
 });
 
+describe('TrackRenderSystem: adding track', () => {
+    /** Ten parallel segments at ground level, saved. */
+    function savedTrack() {
+        const graph = new TrackGraph();
+        for (let i = 0; i < 10; i++) {
+            layLine(graph, { x: 0, y: 5 * i }, { x: 100, y: 5 * i });
+        }
+        return graph.serialize();
+    }
+
+    const bandOf = (renderer: TrackRenderSystem, trackSegmentNumber: number) =>
+        renderer.getTrackBandIndex({
+            trackSegmentNumber,
+            tValInterval: { start: 0, end: 1 },
+        });
+
+    it('numbers the pieces once when many are loaded together', async () => {
+        const { host, graph } = scene();
+        const order = spyOn(host, 'setOrderInBand');
+
+        await graph.loadFromSerializedData(savedTrack());
+        await Promise.resolve();
+
+        const numbers = new Map(order.mock.calls);
+        const keys = Array.from({ length: 10 }, (_, i) => drawKey(i));
+        const places = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+        const placesOf = (names: string[]) =>
+            names.map(name => numbers.get(name)!).sort((a, b) => a - b);
+        expect(placesOf(keys)).toEqual(places);
+        expect(placesOf(keys.map(key => `__rail__${key}`))).toEqual(places);
+        expect(order.mock.calls).toHaveLength(20);
+    });
+
+    it.each(['detailed', 'centerline'] as const)(
+        'knows at once which band a new piece is in when drawn %s',
+        style => {
+            const { graph, renderer } = scene();
+            renderer.renderStyle = style;
+
+            const ground = layLine(graph, A, B);
+            expect(bandOf(renderer, ground)).toBe(3);
+
+            const high = layLine(graph, C, { x: 300, y: 0 }, 20);
+            expect(bandOf(renderer, high)).toBe(5);
+        }
+    );
+
+    it('sets only the new piece to show or hide, not all there are', () => {
+        const { host, graph } = scene();
+        layLine(graph, A, B);
+        const looks = spyOn(host, 'getDrawable');
+
+        layLine(graph, { x: 0, y: 50 }, { x: 100, y: 50 });
+
+        expect(looks.mock.calls).toEqual([[drawKey(1)]]);
+        expect(host.bandItem(drawKey(1))!.visible).toBe(false);
+    });
+
+    it("never works out a curve's whole table of lengths", () => {
+        const { graph } = scene();
+        graph.setNewSegmentStyle({ bed: true, electrified: true });
+        const table = spyOn(BCurve.prototype, 'getArcLengthLUT');
+
+        try {
+            layRamp(graph, 5, 10);
+            layTrack(graph, [C, { x: 300, y: 0 }], -10);
+            expect(table).not.toHaveBeenCalled();
+        } finally {
+            table.mockRestore();
+        }
+    });
+});
+
 describe('TrackRenderSystem: display settings', () => {
     it('shows the simplified track below zoom 5 and the detailed track from 5', async () => {
         const { host, graph, camera } = scene();

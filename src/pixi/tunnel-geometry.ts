@@ -1,6 +1,7 @@
 import { PointCal } from '@ue-too/math';
 
 import { TrackSegmentDrawData } from '../index.js';
+import { derivativeAlong, pointAlong } from '../shared/along-curve.js';
 import type { TerrainSampler } from '../shared/terrain.js';
 import { ballastHalfWidth } from './geometry-utils.js';
 
@@ -38,8 +39,8 @@ export function computeTunnelEntranceGeometry(
     if (elevation.from === elevation.to) return null;
 
     // Sample terrain height at both ends of the track segment.
-    const startPoint = curve.getPointbyPercentage(0);
-    const endPoint = curve.getPointbyPercentage(1);
+    const startPoint = pointAlong(curve, 0);
+    const endPoint = pointAlong(curve, 1);
     const startTerrainH =
         terrainData?.getHeight(startPoint.x, startPoint.y) ?? 0;
     const endTerrainH = terrainData?.getHeight(endPoint.x, endPoint.y) ?? 0;
@@ -98,8 +99,8 @@ export function computeTunnelEntranceGeometry(
 
     for (let i = 0; i <= steps; i++) {
         const t = tStart + (tEnd - tStart) * (i / steps);
-        const point = curve.getPointbyPercentage(t);
-        const tangent = PointCal.unitVector(curve.derivativeByPercentage(t));
+        const point = pointAlong(curve, t);
+        const tangent = PointCal.unitVector(derivativeAlong(curve, t));
         const nx = -tangent.y;
         const ny = tangent.x;
 

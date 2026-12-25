@@ -5,6 +5,7 @@ import { Container, Graphics, MeshSimple, Texture } from 'pixi.js';
 import type { TrackGraph } from '../index.js';
 import type { StationManager } from '../index.js';
 import type { Platform } from '../index.js';
+import { pointAlong } from '../shared/along-curve.js';
 import type { StationPlacementPreview } from '../station-placement/preview.js';
 import type { LayerHost } from './layer-host.js';
 import {
@@ -305,13 +306,13 @@ export class StationRenderSystem implements StationPlacementPreview {
 
         for (let i = 0; i <= steps; i++) {
             const t = i / steps;
-            // getPointbyPercentage(0) lands a little way into the curve.
+            // pointAlong(curve, 0) lands a little way into the curve.
             const p =
                 i === 0
                     ? curve.get(0)
                     : i === steps
                       ? curve.get(1)
-                      : curve.getPointbyPercentage(t);
+                      : pointAlong(curve, t);
             const d = curve.derivative(t);
             const mag = Math.sqrt(d.x * d.x + d.y * d.y);
             if (mag < 1e-9) continue;
@@ -362,7 +363,7 @@ export class StationRenderSystem implements StationPlacementPreview {
 
         for (let i = 0; i <= steps; i++) {
             const t = i / steps;
-            const p = curve.getPointbyPercentage(t);
+            const p = pointAlong(curve, t);
             const d = curve.derivative(t);
             const mag = Math.sqrt(d.x * d.x + d.y * d.y);
             if (mag < 1e-9) continue;
