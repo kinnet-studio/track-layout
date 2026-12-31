@@ -25,8 +25,8 @@ BASE = f"https://github.com/godotengine/godot-builds/releases/download/{GODOT}-s
 PLATFORMS = {
     "linux-x86_64": ("x86_64-unknown-linux-gnu", f"lib{STEM}.so", f"lib{STEM}.so", "linux.x86_64", "linux.x86_64.zip", f"Godot_v{GODOT}-stable_linux.x86_64"),
     "windows-x86_64": ("x86_64-pc-windows-msvc", f"{STEM}.dll", f"{STEM}.dll", "windows.x86_64", "win64.exe.zip", f"Godot_v{GODOT}-stable_win64_console.exe"),
-    "macos-arm64": ("aarch64-apple-darwin", f"lib{STEM}.dylib", f"lib{STEM}.arm64.dylib", "macos.arm64", "macos.universal.zip", "Godot.app/Contents/MacOS/Godot"),
-    "macos-x86_64": ("x86_64-apple-darwin", f"lib{STEM}.dylib", f"lib{STEM}.x86_64.dylib", "macos.x86_64", "macos.universal.zip", "Godot.app/Contents/MacOS/Godot"),
+    "macos-arm64": ("aarch64-apple-darwin", f"lib{STEM}.dylib", f"lib{STEM}.arm64.dylib", "macos.arm64", "macos.arm64.zip", "Godot.app/Contents/MacOS/Godot"),
+    "macos-x86_64": ("x86_64-apple-darwin", f"lib{STEM}.dylib", f"lib{STEM}.x86_64.dylib", "macos.x86_64", "macos.x86_64.zip", "Godot.app/Contents/MacOS/Godot"),
 }
 
 
