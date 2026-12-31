@@ -12,12 +12,12 @@ static func run() -> Array[String]:
 	split_signals(failures)
 	clear_while_delivering(failures)
 	protection(failures)
-	handlers_that_let_go(failures)
+	await handlers_that_let_go(failures)
 	airfield(failures)
 	laying_refusals(failures)
 	laying_settings(failures)
 	laying_without_a_graph(failures)
-	laying_in_handlers(failures)
+	await laying_in_handlers(failures)
 	connecting_curves(failures)
 	along_a_straight_track(failures)
 	readme_example(failures)
@@ -271,6 +271,7 @@ static func handlers_that_let_go(failures: Array[String]) -> void:
 	var edit := Callable(holder[0], "set_joint_elevation")
 	check(failures, "edit that loses the graph", edit.call(1, 3), {"ok": true})
 	check(failures, "signals of a lost graph", last, [0, 1])
+	await Engine.get_main_loop().process_frame    # Godot may use it until the call is over
 	check(failures, "lost graph is freed", weak.get_ref() == null, true)
 
 ## Hovers both ends and commits, as a player's two clicks do.
@@ -545,6 +546,7 @@ static func laying_in_handlers(failures: Array[String]) -> void:
 	holder[0].hover_end(100, 1200)
 	var commit := Callable(holder[0], "commit")
 	check(failures, "commit that loses the tool", commit.call().ok, true)
+	await Engine.get_main_loop().process_frame
 	check(failures, "lost tool is freed", weak_tool.get_ref() == null, true)
 
 ## How far a curve turns in all, in degrees.

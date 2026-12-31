@@ -76,7 +76,7 @@ impl TrackGraphRust {
             graph.create_joint([x, y], [tangent_x, tangent_y], elevation)
         });
         convert::log_non_finite_height(elevation);
-        convert::reply(joint.map(|n| vdict! { "ok": true, "joint": n }))
+        convert::reply(joint.map(|n| vdict! { "ok" => true, "joint" => n }))
     }
 
     /// Lays a segment from joint `a` to joint `b` and returns `{ok, segment}`.
@@ -96,7 +96,7 @@ impl TrackGraphRust {
             let b = convert::number(b, Refusal::UnknownJoint)?;
             graph.connect_joints(a, b, &convert::points(controls.as_slice()), gauge)
         });
-        convert::reply(segment.map(|n| vdict! { "ok": true, "segment": n }))
+        convert::reply(segment.map(|n| vdict! { "ok" => true, "segment" => n }))
     }
 
     /// Puts a joint into a flat segment at `t`, between 0 and 1, and returns
@@ -117,7 +117,7 @@ impl TrackGraphRust {
         };
         Self::publish(this);
         convert::reply(split.map(|joint| {
-            let mut reply = vdict! { "ok": true, "joint": joint };
+            let mut reply = vdict! { "ok" => true, "joint" => joint };
             if let Some(Change::Split { first, second, .. }) = change {
                 reply.set("first", first);
                 reply.set("second", second);
@@ -133,7 +133,7 @@ impl TrackGraphRust {
             let segment = convert::number(segment, Refusal::UnknownSegment)?;
             graph.remove_segment(segment, protected)
         });
-        convert::reply(removed.map(|()| vdict! { "ok": true }))
+        convert::reply(removed.map(|()| vdict! { "ok" => true }))
     }
 
     /// Moves a joint, and the ends of the segments that meet it, to a height.
@@ -144,7 +144,7 @@ impl TrackGraphRust {
             graph.set_joint_elevation(joint, metres, protected)
         });
         convert::log_non_finite_height(metres);
-        convert::reply(moved.map(|()| vdict! { "ok": true }))
+        convert::reply(moved.map(|()| vdict! { "ok" => true }))
     }
 
     /// A protected segment can't be removed, split or moved in height. The mark
@@ -231,7 +231,7 @@ impl TrackGraphRust {
     #[func(gd_self)]
     fn load_json(this: Gd<Self>, json: GString) -> VarDictionary {
         match Self::edit(this, |graph, _| graph.load_json(&json.to_string())) {
-            Ok(()) => vdict! { "ok": true },
+            Ok(()) => vdict! { "ok" => true },
             Err(message) => {
                 let mut reply = convert::reply(Err(Refusal::BadSave));
                 reply.set("message", message);
@@ -324,6 +324,7 @@ impl TrackGraphRust {
             };
             send(&delivery.0, change);
         }
+        convert::outlive_call(&mut delivery.0);
     }
 }
 

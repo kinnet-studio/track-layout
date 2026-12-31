@@ -76,7 +76,7 @@ func verify() -> void:
 			push_error(name + " not registered")
 			quit(1)
 			return
-	var graph_failures: Array[String] = load("res://graph_smoke.gd").run()
+	var graph_failures: Array[String] = await load("res://graph_smoke.gd").run()
 	for failure in graph_failures:
 		push_error(failure)
 	if not graph_failures.is_empty():
