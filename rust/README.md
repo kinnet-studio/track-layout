@@ -2,7 +2,7 @@
 
 The TypeScript package and existing renderers remain unchanged. This workspace
 ports the track geometry, the track graph and the drawing tool to Rust. The
-geometry goes to both WebAssembly and native Godot 4.3+ (GDExtension); the graph
+geometry goes to both WebAssembly and native Godot 4.8+ (GDExtension); the graph
 and drawing tool are in the Godot addon only, for now. No Rust or WASM build is
 required to install or build the existing npm package.
 
@@ -429,7 +429,7 @@ node rust/tests/node-run.mjs
 ```
 
 The separate Rust POC workflow tests optimized WASM in Node, Chromium and
-Firefox, and the Linux native extension in Godot 4.3. Reference data is generated
+Firefox, and the Linux native extension in Godot 4.8. Reference data is generated
 from the pinned JS dependencies on every run (no checked-in generated fixtures).
 Sample and query benchmarks include the WASM call and allocation of its packed
 output, compared with the existing TS implementation flattened into arrays.

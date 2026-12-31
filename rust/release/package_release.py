@@ -20,7 +20,7 @@ NAME = "track-layout"
 CRATE = NAME + "-godot"
 STEM = CRATE.replace("-", "_")
 VERSION = tomllib.loads((ROOT / "rust/godot/Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
-GODOT = "4.3"
+GODOT = "4.8"
 BASE = f"https://github.com/godotengine/godot-builds/releases/download/{GODOT}-stable/"
 PLATFORMS = {
     "linux-x86_64": ("x86_64-unknown-linux-gnu", f"lib{STEM}.so", f"lib{STEM}.so", "linux.x86_64", "linux.x86_64.zip", f"Godot_v{GODOT}-stable_linux.x86_64"),

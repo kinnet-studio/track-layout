@@ -82,13 +82,13 @@ impl TrackLayingRust {
             return VarDictionary::new();
         };
         vdict! {
-            "controls": convert::flat(&preview.controls),
-            "reversed": preview.reversed,
-            "from": preview.from,
-            "to": preview.to,
-            "gradient": preview.gradient.map_or(Variant::nil(), |percent| percent.to_variant()),
-            "start": convert::end(start),
-            "end": convert::end(end),
+            "controls" => &convert::flat(&preview.controls),
+            "reversed" => preview.reversed,
+            "from" => preview.from,
+            "to" => preview.to,
+            "gradient" => &preview.gradient.map_or(Variant::nil(), |percent| percent.to_variant()),
+            "start" => &convert::end(start),
+            "end" => &convert::end(end),
         }
     }
 
@@ -110,14 +110,15 @@ impl TrackLayingRust {
         };
         // Handlers may use this object as well as the graph.
         TrackGraphRust::publish(graph);
+        convert::outlive_call(&mut this);
         match laid {
             Ok(laid) => vdict! {
-                "ok": true,
-                "segment": laid.segment,
-                "start_joint": laid.start_joint,
-                "end_joint": laid.end_joint,
-                "x": laid.end_point[0],
-                "y": laid.end_point[1],
+                "ok" => true,
+                "segment" => laid.segment,
+                "start_joint" => laid.start_joint,
+                "end_joint" => laid.end_joint,
+                "x" => laid.end_point[0],
+                "y" => laid.end_point[1],
             },
             Err(refusal) => convert::refused(refusal.name()),
         }
@@ -219,7 +220,7 @@ fn no_graph() -> VarDictionary {
 
 fn hover_reply(hovered: Result<&End, Refusal>) -> VarDictionary {
     match hovered {
-        Ok(end) => vdict! { "ok": true, "end": convert::end(end) },
+        Ok(end) => vdict! { "ok" => true, "end" => &convert::end(end) },
         Err(refusal) => {
             if refusal == Refusal::BadValue {
                 godot_error!("TrackLayingRust: {}", refusal.name());

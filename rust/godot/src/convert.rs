@@ -57,8 +57,17 @@ pub fn reply(result: Result<VarDictionary, Refusal>) -> VarDictionary {
     })
 }
 
+/// Call this at the end of a call that has run handlers. If they have dropped all
+/// other references to its object, this one keeps it until the end of the frame:
+/// Godot may still use the object right after the call.
+pub fn outlive_call<T: Inherits<RefCounted>>(object: &mut Gd<T>) {
+    if object.clone().upcast::<RefCounted>().get_reference_count() <= 2 {
+        object.run_deferred_gd(|_| {});
+    }
+}
+
 pub fn refused(reason: &str) -> VarDictionary {
-    vdict! { "ok": false, "reason": reason }
+    vdict! { "ok" => false, "reason" => reason }
 }
 
 fn wide(numbers: &[u32]) -> PackedInt64Array {
@@ -75,33 +84,33 @@ pub fn joint(joint: &Joint) -> VarDictionary {
         connections.set(neighbour, segment);
     }
     vdict! {
-        "x": joint.position[0],
-        "y": joint.position[1],
-        "tangent_x": joint.tangent[0],
-        "tangent_y": joint.tangent[1],
-        "elevation": joint.elevation,
-        "connections": connections,
-        "along": wide(&joint.along),
-        "against": wide(&joint.against),
+        "x" => joint.position[0],
+        "y" => joint.position[1],
+        "tangent_x" => joint.tangent[0],
+        "tangent_y" => joint.tangent[1],
+        "elevation" => joint.elevation,
+        "connections" => &connections,
+        "along" => &wide(&joint.along),
+        "against" => &wide(&joint.against),
     }
 }
 
 pub fn segment(segment: &Segment) -> VarDictionary {
     vdict! {
-        "controls": flat(segment.curve.points()),
-        "start": segment.start,
-        "end": segment.end,
-        "from": segment.from,
-        "to": segment.to,
-        "gauge": segment.gauge,
-        "splits": PackedFloat64Array::from(segment.splits.as_slice()),
-        "style": style(&segment.style),
+        "controls" => &flat(segment.curve.points()),
+        "start" => segment.start,
+        "end" => segment.end,
+        "from" => segment.from,
+        "to" => segment.to,
+        "gauge" => segment.gauge,
+        "splits" => &PackedFloat64Array::from(segment.splits.as_slice()),
+        "style" => &style(&segment.style),
     }
 }
 
 pub fn hit(hit: Option<Hit>) -> VarDictionary {
     match hit {
-        None => vdict! { "hit": "" },
+        None => vdict! { "hit" => "" },
         Some(Hit::Joint {
             joint,
             point,
@@ -109,14 +118,14 @@ pub fn hit(hit: Option<Hit>) -> VarDictionary {
             curvature,
             track_end,
         }) => vdict! {
-            "hit": "joint",
-            "joint": joint,
-            "x": point[0],
-            "y": point[1],
-            "tangent_x": tangent[0],
-            "tangent_y": tangent[1],
-            "curvature": curvature,
-            "track_end": track_end,
+            "hit" => "joint",
+            "joint" => joint,
+            "x" => point[0],
+            "y" => point[1],
+            "tangent_x" => tangent[0],
+            "tangent_y" => tangent[1],
+            "curvature" => curvature,
+            "track_end" => track_end,
         },
         Some(Hit::Curve(on)) => on_segment("curve", on),
         Some(Hit::Edge(on)) => on_segment("edge", on),
@@ -125,16 +134,16 @@ pub fn hit(hit: Option<Hit>) -> VarDictionary {
 
 fn on_segment(kind: &str, on: OnSegment) -> VarDictionary {
     vdict! {
-        "hit": kind,
-        "segment": on.segment,
-        "t": on.t,
-        "x": on.point[0],
-        "y": on.point[1],
-        "tangent_x": on.tangent[0],
-        "tangent_y": on.tangent[1],
-        "curvature": on.curvature,
-        "elevation": on.elevation,
-        "sloped": on.sloped,
+        "hit" => kind,
+        "segment" => on.segment,
+        "t" => on.t,
+        "x" => on.point[0],
+        "y" => on.point[1],
+        "tangent_x" => on.tangent[0],
+        "tangent_y" => on.tangent[1],
+        "curvature" => on.curvature,
+        "elevation" => on.elevation,
+        "sloped" => on.sloped,
     }
 }
 
@@ -149,10 +158,10 @@ pub fn end(end: &End) -> VarDictionary {
     };
     let [x, y] = end.point();
     let mut dictionary = vdict! {
-        "type": kind,
-        "x": x,
-        "y": y,
-        "elevation": end.elevation(),
+        "type" => kind,
+        "x" => x,
+        "y" => y,
+        "elevation" => end.elevation(),
     };
     match *end {
         End::Free { .. } => {}
@@ -169,18 +178,18 @@ pub fn end(end: &End) -> VarDictionary {
 
 pub fn crossing(crossing: Crossing) -> VarDictionary {
     vdict! {
-        "other": crossing.other,
-        "t": crossing.t,
-        "other_t": crossing.other_t,
+        "other" => crossing.other,
+        "t" => crossing.t,
+        "other_t" => crossing.other_t,
     }
 }
 
 /// The style with the save format's names. As there, what isn't set is absent.
 pub fn style(style: &SegmentStyle) -> VarDictionary {
     let mut dictionary = vdict! {
-        "trackStyle": style.track_style.as_str(),
-        "electrified": style.electrified,
-        "bed": style.bed,
+        "trackStyle" => style.track_style.as_str(),
+        "electrified" => style.electrified,
+        "bed" => style.bed,
     };
     set_some(&mut dictionary, "catenarySide", style.catenary_side);
     set_some(&mut dictionary, "bedWidth", style.bed_width);
@@ -190,14 +199,14 @@ pub fn style(style: &SegmentStyle) -> VarDictionary {
         set_some(&mut line_style, "pattern", line.pattern.as_deref());
         set_some(&mut line_style, "color", line.color);
         set_some(&mut line_style, "width", line.width);
-        dictionary.set("lineStyle", line_style);
+        dictionary.set("lineStyle", &line_style);
     }
     dictionary
 }
 
 fn set_some<V: ToGodot>(dictionary: &mut VarDictionary, key: &str, value: Option<V>) {
     if let Some(value) = value {
-        dictionary.set(key, value.to_variant());
+        dictionary.set(key, &value.to_variant());
     }
 }
 

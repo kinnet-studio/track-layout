@@ -72,7 +72,7 @@ jobs:
                   rustup toolchain install stable --profile minimal --target "${{ matrix.target }}"
                   cargo +stable test --locked --manifest-path rust/Cargo.toml -p track-layout-core
                   cargo +stable build --locked --release --manifest-path rust/Cargo.toml -p track-layout-godot --target "${{ matrix.target }}"
-            - name: Load compiled library in Godot 4.3 and test against reference fixtures
+            - name: Load compiled library in Godot 4.8 and test against reference fixtures
               shell: bash
               run: python rust/release/package_release.py test "${{ matrix.platform }}" "$RUNNER_TEMP/godot-release-stage"
             - uses: actions/upload-artifact@v4
@@ -149,4 +149,4 @@ jobs:
                   gh release create "$tag" dist-godot/track-layout-godot-v"$version".zip dist-godot/track-layout-godot-v"$version".zip.sha256 \
                     --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
                     --title "track-layout Godot addon v$version" \
-                    --notes "Precompiled GDExtension for Godot 4.3+ (Linux x64, Windows x64, macOS ARM64 and Intel). Tested against Godot 4.3 using native parity fixtures. Source: $GITHUB_SHA. Verify the SHA-256 sidecar before installing. Extract addons/ into your Godot project."
+                    --notes "Precompiled GDExtension for Godot 4.8+ (Linux x64, Windows x64, macOS ARM64 and Intel). Tested against Godot 4.8 using native parity fixtures. Source: $GITHUB_SHA. Verify the SHA-256 sidecar before installing. Extract addons/ into your Godot project."

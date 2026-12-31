@@ -6,10 +6,10 @@ native libraries for Linux x86-64, Windows x86-64, macOS arm64 and macOS x86-64.
 The release also includes a SHA-256 checksum. No Rust installation is necessary
 to use a precompiled release.
 
-Download `track-layout-godot-v0.3.0.zip` and its checksum from the corresponding
+Download `track-layout-godot-v0.4.0.zip` and its checksum from the corresponding
 GitHub Release, verify the checksum, and extract the addons directory into your
-Godot project. Open the project in Godot 4.3 or later. The release tests run
-against Godot 4.3; newer engine versions are not automatically guaranteed.
+Godot project. Open the project in Godot 4.8 or later. The release tests run
+against Godot 4.8; newer engine versions are not automatically guaranteed.
 
 ## Release workflow
 
